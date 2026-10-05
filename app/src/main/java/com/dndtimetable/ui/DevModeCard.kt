@@ -226,9 +226,9 @@ fun DevModeCard(vm: MainViewModel) {
                             suppress.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(fmt) }
                         else "无"
                         val logText = when (AppLog.level) {
-                            AppLog.Level.OFF -> "仅操作日志"
-                            AppLog.Level.ERR -> "仅错误"
-                            AppLog.Level.ALL -> "详细"
+                            AppLog.Level.OFF -> "关闭"
+                            AppLog.Level.ERR -> "开启(仅错误)"
+                            AppLog.Level.ALL -> "开启"
                         }
                         "模拟现在：${DevClock.now().atZone(ZoneId.systemDefault()).format(fmt)} ｜ 日志：$logText\n" +
                             "DND：$filterText ｜ 铃声：$ringerText ｜ 下一闹钟：" +

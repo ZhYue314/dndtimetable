@@ -9,9 +9,9 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * 可导出的调试日志：logcat 照常输出；按档位（运行自检页「调试日志」）把同一条日志追加落盘，
+ * 可导出的调试日志：logcat 照常输出；开关「详细」（运行自检页）控制 D/W/E 落盘，
  * 用户导出文件发给开发者即可定位问题。单线程异步写，写失败静默（日志不能反过来拖垮应用）。
- * 另有操作日志 [a]：**无条件落盘**（档位只管 D/W/E 调试日志）——「用户做了什么」
+ * 另有操作日志 [a]：**无条件落盘**（与开关无关）——「用户做了什么」
  * （进页面/点按钮/授权/改设置）是排障第一现场，任何时候都要留痕。
  * ponytail: 单文件 512KB 滚动一次（old），导出 = old + 当前；再讲究就上日志库。
  */
@@ -42,20 +42,13 @@ object AppLog {
         file = File(context.filesDir, "applog.txt")
         old = File(context.filesDir, "applog.old.txt")
         val prefs = context.getSharedPreferences("applog", Context.MODE_PRIVATE)
-        // 档位从未设置过 → 默认「详细」：新装用户从首次打开（引导/授权过程）就开始记录，
-        // 供解析各 ROM 的授权方式与结果；帮助流程完成时会显式写成 OFF（见 configured），
-        // 用户之后在诊断页调过档位则永远不再自动改。
+        // 档位从未设置过 → 默认「详细」（操作/错误/调试全记）；用户在诊断页开关后以保存值为准。
         // 不做定时清理：文件有 512KB×2 滚动上限（写满自动滚出最旧内容），不会无限变大；
         // 需要清空时用运行自检页的「清空日志」按钮。
         level = runCatching {
             prefs.getString("level", null)?.let { Level.valueOf(it) } ?: Level.ALL
         }.getOrDefault(Level.OFF)
     }
-
-    /** 档位是否被显式设置过（false = 还在用默认「详细」；帮助完成/老用户升级据此自动关闭详细日志）。 */
-    fun configured(context: Context): Boolean = runCatching {
-        context.getSharedPreferences("applog", Context.MODE_PRIVATE).contains("level")
-    }.getOrDefault(true)
 
     fun setLevel(context: Context, l: Level) {
         level = l

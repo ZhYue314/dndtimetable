@@ -104,13 +104,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             val sid = ScheduleHelper.ensureDefaultSchedule()   // 首次启动/迁移后保证有活动课表
-            // 日志档位：新装默认「详细」（记录首次使用/授权过程），帮助完成时自动关；
-            // 老用户升级（帮助已看过、档位从未设置）→ 启动即关回「仅操作日志」，维持原行为
-            runCatching {
-                if (AppGraph.settings.guideSeen.first() && !AppLog.configured(getApplication())) {
-                    AppLog.setLevel(getApplication(), AppLog.Level.OFF)
-                }
-            }
             // 老用户升级：开学日期归一到周一（空课表）、补种内置节假日/调休日、网络课默认不静音（都幂等）
             runCatching { ScheduleHelper.normalizeScheduleAnchors() }
             runCatching { ScheduleHelper.seedBuiltinHolidays(AppGraph.db.semesterDao().byIdOnce(sid)) }
@@ -568,11 +561,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 标记新手引导已看（「开始使用」或返回时调用）。 */
     fun setGuideSeen(b: Boolean) = viewModelScope.launch {
         AppGraph.settings.setGuideSeen(b)
-        // 新装默认「详细」日志：使用帮助走完自动降为「仅操作日志」（用户手动调过档位则不覆盖）
-        if (b && !AppLog.configured(getApplication())) {
-            AppLog.setLevel(getApplication(), AppLog.Level.OFF)
-            AppLog.a("帮助完成，详细日志自动关闭（仅保留操作日志）")
-        }
     }
     /** 兼容模式开关（开发者选项）：强制降音量屏蔽。 */
     fun setForceZeroVolume(b: Boolean) = viewModelScope.launch {

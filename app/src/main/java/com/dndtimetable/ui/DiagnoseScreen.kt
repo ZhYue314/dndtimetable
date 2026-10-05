@@ -263,13 +263,16 @@ fun DiagnoseScreen(vm: MainViewModel, onBack: () -> Unit) {
         } }
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("调试日志", fontWeight = FontWeight.SemiBold)
-            Text("用户操作日志（进页面/点按钮/授权/改设置）始终记录；档位额外控制错误与调试日志。导出文件发给作者即可定位问题。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("操作日志（进页面/点按钮/授权/改设置）始终记录；「开启」（默认）额外记录错误与调试日志，「关闭」只留操作日志。导出文件发给作者即可定位问题。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf(AppLog.Level.OFF to "仅操作日志", AppLog.Level.ERR to "仅错误", AppLog.Level.ALL to "详细").forEachIndexed { i, (lv, label) ->
+                listOf(false to "关闭", true to "开启").forEachIndexed { i, (on, label) ->
                     SegmentedButton(
-                        selected = logLevel == lv,
-                        onClick = { logLevel = lv; AppLog.setLevel(context, lv) },
-                        shape = SegmentedButtonDefaults.itemShape(index = i, count = 3)
+                        selected = (logLevel != AppLog.Level.OFF) == on,
+                        onClick = {
+                            val lv = if (on) AppLog.Level.ALL else AppLog.Level.OFF
+                            logLevel = lv; AppLog.setLevel(context, lv)
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = i, count = 2)
                     ) { Text(label, fontSize = 12.sp) }
                 }
             }
@@ -280,7 +283,7 @@ fun DiagnoseScreen(vm: MainViewModel, onBack: () -> Unit) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({
                     if (AppLog.sizeBytes() == 0L) logMsg = "暂无日志"
-                    else logLauncher.launch("dndtimetable-log.txt")
+                    else logLauncher.launch("dndtimetable日志_${DevClock.today()}.txt")
                 }, Modifier.weight(1f)) { Text("导出日志") }
                 OutlinedButton({
                     AppLog.clear(); logSize = 0; logMsg = "日志已清空"

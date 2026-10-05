@@ -20,6 +20,7 @@ import com.dndtimetable.domain.ScheduleEngine
 import com.dndtimetable.domain.Status
 import com.dndtimetable.scheduling.ScheduleHelper
 import com.dndtimetable.scheduling.StatusSource
+import com.dndtimetable.system.AppLog
 import com.dndtimetable.system.DevClock
 import java.time.LocalDate
 import java.time.ZoneId
@@ -135,7 +136,13 @@ class CourseWidgetProvider : AppWidgetProvider() {
                     else -> R.layout.widget_large              // 1×n / 2×n / n×m：头部 + 课程列表
                 }
 
-                val data = runCatching { loadData(context) }.getOrNull() ?: return@launch
+                val data = runCatching { loadData(context) }.getOrNull()
+                if (data == null) {
+                    AppLog.d("dndtimetable", "widget 渲染失败 id=$id")
+                    return@launch
+                }
+                // 详细档留痕：小组件每次渲染的日期与内容（查「第二天小组件显示了什么」用）
+                AppLog.d("dndtimetable", "widget 渲染 id=$id ${data.today} 课程${data.timeline.size}节 hint=${data.hint}")
                 val views = RemoteViews(context.packageName, layoutId)
 
                 when (layoutId) {

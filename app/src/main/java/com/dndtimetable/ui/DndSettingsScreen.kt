@@ -74,7 +74,6 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePicker
@@ -91,16 +90,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.MultiChoiceSegmentedButtonRow
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -191,9 +187,9 @@ fun DndSettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("免打扰方式（可多选）", fontWeight = FontWeight.SemiBold)
             MultiChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                SegmentedButton(checked = dndCfg.silent, onCheckedChange = { vm.setDnd(dndCfg.copy(silent = it)) }, shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)) { Text("静音模式", fontSize = 12.sp) }
-                SegmentedButton(checked = dndCfg.media, onCheckedChange = { vm.setDnd(dndCfg.copy(media = it)) }, shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)) { Text("屏蔽媒体音", fontSize = 12.sp) }
-                SegmentedButton(checked = dndCfg.filter, onCheckedChange = { vm.setDnd(dndCfg.copy(filter = it)) }, shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)) { Text("免打扰模式", fontSize = 12.sp) }
+                SegmentedButton(checked = dndCfg.silent, onCheckedChange = { vm.setDnd(dndCfg.copy(silent = it)) }, shape = segItemShape(index = 0, count = 3)) { Text("静音模式", fontSize = 12.sp) }
+                SegmentedButton(checked = dndCfg.media, onCheckedChange = { vm.setDnd(dndCfg.copy(media = it)) }, shape = segItemShape(index = 1, count = 3)) { Text("屏蔽媒体音", fontSize = 12.sp) }
+                SegmentedButton(checked = dndCfg.filter, onCheckedChange = { vm.setDnd(dndCfg.copy(filter = it)) }, shape = segItemShape(index = 2, count = 3)) { Text("免打扰模式", fontSize = 12.sp) }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -212,7 +208,7 @@ fun DndSettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     SegmentedButton(
                         selected = if (!custom) !afterVolEnabled else afterVolEnabled,
                         onClick = { vm.setAfterClassVol(custom, afterVolPercent) },
-                        shape = SegmentedButtonDefaults.itemShape(index = i, count = 2)
+                        shape = segItemShape(index = i, count = 2)
                     ) { Text(label) }
                 }
             }

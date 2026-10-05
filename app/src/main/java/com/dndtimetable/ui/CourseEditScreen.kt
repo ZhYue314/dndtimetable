@@ -74,7 +74,6 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePicker
@@ -91,16 +90,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.MultiChoiceSegmentedButtonRow
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -197,7 +193,7 @@ fun CourseEditScreen(vm: MainViewModel, course: Course?, onBack: () -> Unit) {
 
         Text("星期", fontWeight = FontWeight.SemiBold)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            dayNames.forEachIndexed { i, w -> SegmentedButton(selected = weekday == i + 1, onClick = { weekday = i + 1 }, shape = SegmentedButtonDefaults.itemShape(index = i, count = dayNames.size)) { Text(w) } }
+            dayNames.forEachIndexed { i, w -> SegmentedButton(selected = weekday == i + 1, onClick = { weekday = i + 1 }, shape = segItemShape(index = i, count = dayNames.size)) { Text(w) } }
         }
 
         Text("节次（第几节到第几节）", fontWeight = FontWeight.SemiBold)
@@ -219,7 +215,7 @@ fun CourseEditScreen(vm: MainViewModel, course: Course?, onBack: () -> Unit) {
 
         Text("周类型", fontWeight = FontWeight.SemiBold)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            listOf(WeekType.ALL to "每周", WeekType.ODD to "单周", WeekType.EVEN to "双周").forEachIndexed { i, (t, label) -> SegmentedButton(selected = weekType == t, onClick = { weekType = t }, shape = SegmentedButtonDefaults.itemShape(index = i, count = 3)) { Text(label) } }
+            listOf(WeekType.ALL to "每周", WeekType.ODD to "单周", WeekType.EVEN to "双周").forEachIndexed { i, (t, label) -> SegmentedButton(selected = weekType == t, onClick = { weekType = t }, shape = segItemShape(index = i, count = 3)) { Text(label) } }
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) { Text("启用", Modifier.weight(1f)); Switch(checked = enabled, onCheckedChange = { enabled = it }) }

@@ -24,6 +24,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -74,7 +75,6 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePicker
@@ -91,16 +91,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.MultiChoiceSegmentedButtonRow
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -665,9 +662,9 @@ fun PasteCourseDialog(
                 )
                 Text("粘贴到哪些周？", fontSize = 13.sp)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    SegmentedButton(selected = mode == 0, enabled = totalWeeks >= 1, onClick = { mode = 0 }, shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)) { Text("仅当周", fontSize = 12.sp) }
-                    SegmentedButton(selected = mode == 1, onClick = { mode = 1 }, shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)) { Text("指定周数", fontSize = 12.sp) }
-                    SegmentedButton(selected = mode == 2, enabled = totalWeeks >= 1, onClick = { mode = 2 }, shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)) { Text("整个学期", fontSize = 12.sp) }
+                    SegmentedButton(selected = mode == 0, enabled = totalWeeks >= 1, onClick = { mode = 0 }, shape = segItemShape(index = 0, count = 3)) { Text("仅当周", fontSize = 12.sp) }
+                    SegmentedButton(selected = mode == 1, onClick = { mode = 1 }, shape = segItemShape(index = 1, count = 3)) { Text("指定周数", fontSize = 12.sp) }
+                    SegmentedButton(selected = mode == 2, enabled = totalWeeks >= 1, onClick = { mode = 2 }, shape = segItemShape(index = 2, count = 3)) { Text("整个学期", fontSize = 12.sp) }
                 }
                 when (mode) {
                     0 -> Text("只在第 $curWeek 周出现。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -735,9 +732,9 @@ fun DeleteCourseDialog(
                 )
                 Text("删除哪些周？", fontSize = 13.sp)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    SegmentedButton(selected = mode == 0, enabled = totalWeeks >= 1, onClick = { mode = 0 }, shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)) { Text("仅当周", fontSize = 12.sp) }
-                    SegmentedButton(selected = mode == 1, onClick = { mode = 1 }, shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)) { Text("指定周数", fontSize = 12.sp) }
-                    SegmentedButton(selected = mode == 2, enabled = totalWeeks >= 1, onClick = { mode = 2 }, shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)) { Text("整个学期", fontSize = 12.sp) }
+                    SegmentedButton(selected = mode == 0, enabled = totalWeeks >= 1, onClick = { mode = 0 }, shape = segItemShape(index = 0, count = 3)) { Text("仅当周", fontSize = 12.sp) }
+                    SegmentedButton(selected = mode == 1, onClick = { mode = 1 }, shape = segItemShape(index = 1, count = 3)) { Text("指定周数", fontSize = 12.sp) }
+                    SegmentedButton(selected = mode == 2, enabled = totalWeeks >= 1, onClick = { mode = 2 }, shape = segItemShape(index = 2, count = 3)) { Text("整个学期", fontSize = 12.sp) }
                 }
                 when (mode) {
                     0 -> Text("只删第 $curWeek 周这一次，前后周次保留。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -816,7 +813,7 @@ fun CourseDndDialog(
                 Text(course.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf("学期", "星期", "今日").forEachIndexed { i, label ->
-                        SegmentedButton(selected = level == i, onClick = { level = i }, shape = SegmentedButtonDefaults.itemShape(index = i, count = 3)) { Text(label, fontSize = 12.sp) }
+                        SegmentedButton(selected = level == i, onClick = { level = i }, shape = segItemShape(index = i, count = 3)) { Text(label, fontSize = 12.sp) }
                     }
                 }
                 when (level) {
@@ -842,17 +839,17 @@ fun CourseDndDialog(
                             SegmentedButton(
                                 checked = course.dndPolicy == DndPolicy.CUSTOM && cur.silent,
                                 onCheckedChange = { vm.setCourseDndPolicy(course, DndPolicy.CUSTOM, cur.copy(silent = it)) },
-                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)
+                                shape = segItemShape(index = 0, count = 3)
                             ) { Text("静音", fontSize = 11.sp) }
                             SegmentedButton(
                                 checked = course.dndPolicy == DndPolicy.CUSTOM && cur.media,
                                 onCheckedChange = { vm.setCourseDndPolicy(course, DndPolicy.CUSTOM, cur.copy(media = it)) },
-                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)
+                                shape = segItemShape(index = 1, count = 3)
                             ) { Text("屏蔽媒体音", fontSize = 11.sp) }
                             SegmentedButton(
                                 checked = course.dndPolicy == DndPolicy.CUSTOM && cur.filter,
                                 onCheckedChange = { vm.setCourseDndPolicy(course, DndPolicy.CUSTOM, cur.copy(filter = it)) },
-                                shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)
+                                shape = segItemShape(index = 2, count = 3)
                             ) { Text("免打扰", fontSize = 11.sp) }
                         }
                         Text(
@@ -865,31 +862,54 @@ fun CourseDndDialog(
                         if (semester == null || totalWeeks < 1) {
                             Text("尚未设置学期，无法按周切换。", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
                         } else {
-                            Text("关闭某周后，那一周这门课不自动免打扰（如这周不上课/在家上网课）。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            // 已过去的周不再显示（没必要关），从本周起列出
+                            Text("点方块切换该周：浅色=自动免打扰，描边=不静音（如这周不上课/在家上网课）。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            // 已过去的周不再显示（没必要关），从本周起列出；每行 5 个方块，本周的块显示「本周」
                             val from = curWeek.coerceIn(1, totalWeeks)
                             if (from > 1) Text("只显示第 $from 周起；更早的周已过去。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            (from..totalWeeks).forEach { wk ->
-                                val range = ScheduleEngine.weekRange(semester, wk) ?: return@forEach
-                                // 该周是否已整体关闭：找一条恰好覆盖整周（且不限节次）的规则
-                                val off = rules.any {
+                            fun weekOff(wk: Int): Boolean {
+                                val r = ScheduleEngine.weekRange(semester, wk) ?: return false
+                                return rules.any {
                                     it.courseId == course.id && it.enabled && it.periodStart == null &&
-                                        it.periodEnd == null && it.dateStart == range.start && it.dateEnd == range.endInclusive
+                                        it.periodEnd == null && it.dateStart == r.start && it.dateEnd == r.endInclusive
                                 }
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        "第 $wk 周" + if (wk == curWeek) "（本周）" else "",
-                                        Modifier.weight(1f), fontSize = 13.sp,
-                                        fontWeight = if (wk == curWeek) FontWeight.SemiBold else FontWeight.Normal
-                                    )
-                                    Text(if (off) "不静音" else "自动", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Spacer(Modifier.width(8.dp))
-                                    Switch(
-                                        checked = !off,
-                                        onCheckedChange = { on ->
-                                            vm.setCourseDndRange(course, range.start, range.endInclusive, null, null, !on)
+                            }
+                            (from..totalWeeks).toList().chunked(5).forEach { rowWks ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    rowWks.forEach { wk ->
+                                        val off = weekOff(wk)
+                                        val on = !off
+                                        Box(
+                                            Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .padding(horizontal = 3.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(
+                                                    if (on) MaterialTheme.colorScheme.primaryContainer
+                                                    else MaterialTheme.colorScheme.surfaceContainerHighest
+                                                )
+                                                .border(
+                                                    1.dp,
+                                                    if (on) Color.Transparent else MaterialTheme.colorScheme.outlineVariant,
+                                                    RoundedCornerShape(14.dp)
+                                                )
+                                                .clickable {
+                                                    val range = ScheduleEngine.weekRange(semester, wk) ?: return@clickable
+                                                    vm.setCourseDndRange(course, range.start, range.endInclusive, null, null, !off)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                if (wk == curWeek) "本周" else "$wk",
+                                                fontSize = if (wk == curWeek) 11.sp else 14.sp,
+                                                fontWeight = if (wk == curWeek) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (on) MaterialTheme.colorScheme.onPrimaryContainer
+                                                else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
-                                    )
+                                    }
+                                    // 末行不足 5 个：占位保持列对齐
+                                    repeat(5 - rowWks.size) { Spacer(Modifier.weight(1f).height(48.dp)) }
                                 }
                             }
                         }
@@ -971,8 +991,8 @@ fun AiPromptDialog(
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    SegmentedButton(selected = !excel, onClick = { excel = false }, shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)) { Text("文字版") }
-                    SegmentedButton(selected = excel, onClick = { excel = true }, shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)) { Text("Excel 版") }
+                    SegmentedButton(selected = !excel, onClick = { excel = false }, shape = segItemShape(index = 0, count = 2)) { Text("文字版") }
+                    SegmentedButton(selected = excel, onClick = { excel = true }, shape = segItemShape(index = 1, count = 2)) { Text("Excel 版") }
                 }
                 if (!excel) {
                     Text(

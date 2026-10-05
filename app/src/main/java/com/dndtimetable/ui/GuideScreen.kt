@@ -74,7 +74,6 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePicker
@@ -91,16 +90,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.MultiChoiceSegmentedButtonRow
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -363,8 +359,8 @@ fun GuideSemesterPage(vm: MainViewModel, saveHolder: MutableState<(() -> Boolean
                 )
             }
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                SegmentedButton(selected = mode == 0, onClick = { mode = 0; msg = null }, shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)) { Text("知道开学日期", fontSize = 12.sp) }
-                SegmentedButton(selected = mode == 1, onClick = { mode = 1; msg = null }, shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)) { Text("知道当前第几周", fontSize = 12.sp) }
+                SegmentedButton(selected = mode == 0, onClick = { mode = 0; msg = null }, shape = segItemShape(index = 0, count = 2)) { Text("知道开学日期", fontSize = 12.sp) }
+                SegmentedButton(selected = mode == 1, onClick = { mode = 1; msg = null }, shape = segItemShape(index = 1, count = 2)) { Text("知道当前第几周", fontSize = 12.sp) }
             }
             if (mode == 0) {
                 Text("选择第 1 周的日期，保存时归一到周一。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

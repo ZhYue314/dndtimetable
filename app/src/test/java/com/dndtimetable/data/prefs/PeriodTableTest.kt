@@ -48,6 +48,36 @@ class PeriodTableTest {
         val d = PeriodTable.DEFAULT
         assertEquals(10, d.size)
         assertTrue(d.all { it.endMin > it.startMin })
+        // 第10节默认 19:55 开始（与第9节间隔=小课间 10 分，旧值 19:50 是错的）
+        assertEquals(Period(1195, 1240, true), d[9])
+    }
+
+    @Test
+    fun `快捷设置参数与默认表互为往返`() {
+        // 用默认表的参数生成，应与默认表完全一致
+        val r = PeriodTable.buildFromStarts(10, 45, 10, 20, 480, 5, 840, 9, 1140)
+        assertEquals(PeriodTable.DEFAULT, r)
+    }
+
+    @Test
+    fun `快捷设置下午晚上起点覆盖顺延`() {
+        val r = PeriodTable.buildFromStarts(12, 45, 10, 20, 510, 5, 900, 9, 1150)
+        assertEquals(Period(510, 555, true), r[0])    // 上午第1节
+        assertEquals(Period(565, 610, true), r[1])    // 第2节 = 510+45+10
+        assertEquals(Period(630, 675, true), r[2])    // 第3节 = 第2节结束+大课间20
+        assertEquals(Period(900, 945, true), r[4])    // 下午起始第5节用给定时间
+        assertEquals(Period(955, 1000, true), r[5])   // 第6节 = 900+45+10
+        assertEquals(Period(1020, 1065, true), r[6])  // 第7节 = 第6节结束+20
+        assertEquals(Period(1150, 1195, true), r[8])  // 晚上起始第9节用给定时间
+        assertEquals(Period(1205, 1250, true), r[9])  // 第10节 = 1150+45+10
+        assertTrue(r.zipWithNext().all { (a, b) -> b.startMin >= a.endMin })   // 不重叠
+    }
+
+    @Test
+    fun `快捷设置给定起点过早时按顺延防重叠`() {
+        // 下午起始时间早于上午课表结束：被推到下限，不产生时间倒挂
+        val r = PeriodTable.buildFromStarts(10, 45, 10, 20, 480, 5, 500, 9, 1140)
+        assertTrue(r.zipWithNext().all { (a, b) -> b.startMin >= a.endMin })
     }
 
     @Test

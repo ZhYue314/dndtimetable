@@ -918,10 +918,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val target = count.coerceIn(PeriodTable.MIN_PERIODS, PeriodTable.MAX_PERIODS)
             if (target == cur.size) { onResult(null); return@launch }
             if (target < cur.size) {
-                val used = AppGraph.db.courseDao().allCoursesOnce(activeScheduleId.value)
-                    .count { it.enabled && it.endPeriod > target }
-                if (used > 0) {
-                    onResult("$used 门课用到第 ${target + 1} 节及以后，先把它们改到 $target 节以内")
+                val conflicts = AppGraph.db.courseDao().allCoursesOnce(activeScheduleId.value)
+                    .filter { it.enabled && it.endPeriod > target }
+                if (conflicts.isNotEmpty()) {
+                    val names = conflicts.map { it.name }.distinct()
+                    val shown = names.take(6).joinToString("、") + if (names.size > 6) " 等${names.size}门" else ""
+                    onResult(
+                        "有 ${names.size} 门课用到第 ${target + 1} 节及以后：$shown，" +
+                            "先在课表里把它们改到 $target 节以内再减节数"
+                    )
                     return@launch
                 }
             }
@@ -944,26 +949,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun updatePeriodStart(index: Int, h: Int, m: Int) = viewModelScope.launch {
         AppGraph.settings.updatePeriodStart(activeScheduleId.value, index, h, m, AppGraph.settings.getPeriodRule().durMin)
         refresh()
-    }
-
-    /** 按规则重排：保持各大节（第1/3/5/7/9节）开始时间；节变长导致重叠时按大课间顺延。 */
-    fun resetPeriodsByRule() {        viewModelScope.launch {
-            val rule = AppGraph.settings.getPeriodRule()
-            val cur = AppGraph.settings.getActivePeriods()
-            val out = ArrayList<Period>(cur.size)
-            var prevEnd = Int.MIN_VALUE
-            for (i in cur.indices step 2) {
-                val s = maxOf(cur[i].startMin, prevEnd + rule.bigBreakMin)
-                out.add(Period(s, s + rule.durMin, cur[i].auto))
-                if (i + 1 < cur.size) {
-                    val s2 = s + rule.durMin + rule.breakMin
-                    out.add(Period(s2, s2 + rule.durMin, cur[i + 1].auto))
-                    prevEnd = s2 + rule.durMin
-                }
-            }
-            AppGraph.settings.setPeriodsFor(activeScheduleId.value, out)
-            refresh()
-        }
     }
 
     fun setPeriodRule(durMin: Int, breakMin: Int, bigBreakMin: Int) =

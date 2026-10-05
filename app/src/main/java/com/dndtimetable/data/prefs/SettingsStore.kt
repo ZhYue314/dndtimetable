@@ -75,7 +75,7 @@ object PeriodTable {
         Period(960, 1005, true),  // 第7节 16:00-16:45
         Period(1015, 1060, true), // 第8节 16:55-17:40
         Period(1140, 1185, true), // 第9节 19:00-19:45
-        Period(1190, 1240, true)  // 第10节 19:50-20:40
+        Period(1195, 1240, true)  // 第10节 19:55-20:40（与第9节间隔=小课间10分）
     )
 
     /** 由每个大节的起始时间，按规则生成 10 节（用于"重置为规则"）。 */
@@ -109,6 +109,54 @@ object PeriodTable {
             // 不倒退、不越过当天 24:00（异常规则下也能收敛）
             val start = raw.coerceIn(0, 24 * 60 - dur).coerceAtLeast(prev.endMin)
             out.add(Period(start, start + dur, prev.auto))
+        }
+        return out
+    }
+
+    /**
+     * 「快捷节次设置」一键生成整表（纯逻辑，可 JVM 单测）：
+     * - 同一大节内相邻节：上一节开始 + 节时长 + 小课间；
+     * - 大节之间：上一大节结束 + 大课间顺延；
+     * - 下午/晚上指定的起始节（奇数）用给定时间覆盖顺延值，其余照顺延。
+     * [afternoonPeriod]/[eveningPeriod] 传偶数时向下归到所在大节的奇数节。
+     */
+    fun buildFromStarts(
+        count: Int,
+        durMin: Int,
+        breakMin: Int,
+        bigBreakMin: Int,
+        morningStart: Int,
+        afternoonPeriod: Int,
+        afternoonStart: Int,
+        eveningPeriod: Int,
+        eveningStart: Int
+    ): List<Period> {
+        val n = count.coerceIn(MIN_PERIODS, MAX_PERIODS)
+        val dur = durMin.coerceIn(15, 120)
+        val brk = breakMin.coerceIn(0, 45)
+        val big = bigBreakMin.coerceIn(0, 120)
+        fun pairStart(p: Int): Int = if (p % 2 == 1) p else p - 1
+        // 下午/晚上起始节归一并留出彼此空间，避免覆盖键冲突（coerce 可能又推回偶数，再归一次）
+        val aft = pairStart(pairStart(afternoonPeriod).coerceIn(3, (n - 2).coerceAtLeast(3)))
+        val eve = pairStart(pairStart(eveningPeriod).coerceIn(aft + 2, n))
+        val overrides = mapOf(aft to afternoonStart, eve to eveningStart)
+
+        val out = ArrayList<Period>(n)
+        var prevEnd = 0
+        var i = 1
+        while (i <= n) {
+            // 顺延下限：防止给定的下午/晚上起点早于上一大节结束导致时间重叠
+            val floor = if (i == 1) morningStart else maxOf(prevEnd + big, morningStart)
+            val start = maxOf(overrides[i] ?: floor, floor)
+            out.add(Period(start, start + dur, true))
+            if (i + 1 <= n) {
+                val s2 = start + dur + brk
+                out.add(Period(s2, s2 + dur, true))
+                prevEnd = s2 + dur
+            } else {
+                prevEnd = start + dur
+            }
+            i += 2
         }
         return out
     }

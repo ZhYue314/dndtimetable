@@ -55,6 +55,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Code
@@ -67,12 +68,16 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -193,7 +198,7 @@ fun SettingsScreen(
     val rule by vm.periodRule.collectAsState()
     val semesterForPeriods by vm.semester.collectAsState()
     val context = LocalContext.current
-    var showRule by remember { mutableStateOf(false) }
+    var showQuick by remember { mutableStateOf(false) }
     var showPeriods by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().verticalScroll(scrollState).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -257,21 +262,8 @@ fun SettingsScreen(
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (showPeriods) {
-                PeriodRows(vm, periods)
-                // 三个操作按钮同样三等分：窄屏也保持一行
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton({ showRule = true }, Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("设置规则", fontSize = 13.sp, maxLines = 1) }
-                    OutlinedButton({ vm.resetPeriodsByRule() }, Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("按规则重排", fontSize = 13.sp, maxLines = 1) }
-                    OutlinedButton({ vm.setPeriods(PeriodTable.DEFAULT) }, Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("恢复默认", fontSize = 13.sp, maxLines = 1) }
-                }
-                // 节数放在整张表最下面：加节后不必再往上翻。默认 10 节（5 大节），
-                // 有第 6 大节（11-12 节）的课表在这里加，导入时超节次范围的课才有位置
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                // 节数放最上面：加/减节后下方列表立即生效；减节冲突时 Toast 指名具体课程
                 Text("节数", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "新增的节按规则顺延时间；减节数前需先改掉用到后面节次的课",
-                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 Stepper(
                     value = periods.size,
                     onChange = { n ->
@@ -284,28 +276,35 @@ fun SettingsScreen(
                     step = 2,
                     label = { "$it 节" }
                 )
+                // 两个操作按钮三等分位两等分：窄屏也保持一行
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton({ showQuick = true }, Modifier.weight(1f)) { Text("快捷节次设置", fontSize = 13.sp, maxLines = 1) }
+                    OutlinedButton({ vm.setPeriods(PeriodTable.DEFAULT) }, Modifier.weight(1f)) { Text("恢复默认", fontSize = 13.sp, maxLines = 1) }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                PeriodRows(vm, periods)
             }
         } }
 
-        if (showRule) {
-            AlertDialog(
-                onDismissRequest = { showRule = false },
-                title = { Text("节次规则") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            "按规则重排时保持各大节开始时间；若节变长导致与下一大节重叠，将按大课间自动顺延。",
-                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        if (showQuick) {
+            QuickPeriodDialog(
+                periods = periods,
+                rule = rule,
+                onDismiss = { showQuick = false },
+                onGenerate = { dur, brk, morning, aft, aftStart, eve, eveStart ->
+                    AppLog.a(
+                        "快捷节次设置生成: 节时长${dur}分 课间${brk}分 上午${PeriodTable.minuteToText(morning)} " +
+                            "下午第${aft}节${PeriodTable.minuteToText(aftStart)} 晚上第${eve}节${PeriodTable.minuteToText(eveStart)}"
+                    )
+                    vm.setPeriodRule(dur, brk, rule.bigBreakMin)
+                    vm.setPeriods(
+                        PeriodTable.buildFromStarts(
+                            periods.size, dur, brk, rule.bigBreakMin,
+                            morning, aft, aftStart, eve, eveStart
                         )
-                        Text("节时长", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Stepper(rule.durMin, { vm.setPeriodRule(it, rule.breakMin, rule.bigBreakMin) }, min = 15, max = 120, step = 5, label = { "$it 分钟" })
-                        Text("小课间", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Stepper(rule.breakMin, { vm.setPeriodRule(rule.durMin, it, rule.bigBreakMin) }, min = 0, max = 45, step = 5, label = { "$it 分钟" })
-                        Text("大课间", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Stepper(rule.bigBreakMin, { vm.setPeriodRule(rule.durMin, rule.breakMin, it) }, min = 0, max = 120, step = 5, label = { "$it 分钟" })
-                    }
-                },
-                confirmButton = { TextButton({ showRule = false }) { Text("完成") } }
+                    )
+                    showQuick = false
+                }
             )
         }
 
@@ -391,9 +390,12 @@ fun bufferText(v: Int, what: String): String = when {
 }
 
 @Composable
-fun Stepper(value: Int, onChange: (Int) -> Unit, min: Int, max: Int, step: Int = 30, label: (Int) -> String) {
+fun Stepper(
+    value: Int, onChange: (Int) -> Unit, min: Int, max: Int, step: Int = 30, label: (Int) -> String,
+    modifier: Modifier = Modifier
+) {
     Row(
-        Modifier.fillMaxWidth(),
+        modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally)
     ) {
@@ -402,6 +404,135 @@ fun Stepper(value: Int, onChange: (Int) -> Unit, min: Int, max: Int, step: Int =
         Text(label(value), Modifier.weight(1f), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         OutlinedButton({ if (value + step <= max) onChange(value + step) }, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("＋") }
     }
+}
+
+/**
+ * 快捷节次设置（合并原「设置规则 + 按规则重排」）：
+ * 填节时长/小课间与上午、下午、晚上三个时段起点，一键生成整张节次表。
+ * 生成逻辑在 [PeriodTable.buildFromStarts]（纯函数，可单测）；大课间沿用当前规则值。
+ */
+@Composable
+fun QuickPeriodDialog(
+    periods: List<Period>,
+    rule: PeriodRule,
+    onDismiss: () -> Unit,
+    onGenerate: (dur: Int, brk: Int, morning: Int, aft: Int, aftStart: Int, eve: Int, eveStart: Int) -> Unit
+) {
+    val count = periods.size
+    val maxOdd = ((count - 1) / 2) * 2 + 1   // ≤节数的最大奇数（大节起点）
+    // 初始值取自当前表：下午=第一个 ≥12:00 的大节，晚上=第一个 ≥17:30 的大节（都归到奇数节）
+    fun oddOf(idx: Int, fallback: Int): Int =
+        (if (idx < 0) fallback else idx + 1).let { if (it % 2 == 0) it - 1 else it }
+    val initAft = oddOf(periods.indexOfFirst { it.startMin >= 12 * 60 }, 5).coerceIn(3, (maxOdd - 2).coerceAtLeast(3))
+    val initEve = oddOf(periods.indexOfFirst { it.startMin >= 17 * 60 + 30 }, 9).coerceIn(initAft + 2, maxOdd)
+
+    var dur by remember { mutableStateOf(rule.durMin.toString()) }
+    var brk by remember { mutableStateOf(rule.breakMin.toString()) }
+    var morning by remember { mutableStateOf(periods.firstOrNull()?.startMin ?: 480) }
+    var aftText by remember { mutableStateOf(initAft.toString()) }   // 下午起始节（键盘输入）
+    var eveText by remember { mutableStateOf(initEve.toString()) }   // 晚上起始节（键盘输入）
+    var aftStart by remember { mutableStateOf(periods.getOrNull(initAft - 1)?.startMin ?: 840) }
+    var eveStart by remember { mutableStateOf(periods.getOrNull(initEve - 1)?.startMin ?: 1140) }
+    var err by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("快捷节次设置")
+                Text("快速生成全天课程时间表", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Timer, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(6.dp))
+                    Text("基础设置", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        dur, { dur = it.filter(Char::isDigit) },
+                        label = { Text("每节时长（分）") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        brk, { brk = it.filter(Char::isDigit) },
+                        label = { Text("课间休息（分）") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.AccessTime, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(6.dp))
+                    Text("时间节点", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.WbSunny, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    Column(Modifier.weight(1f)) {
+                        Text("上午起始", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("第 1 节", fontSize = 13.sp)
+                    }
+                    TimePickerButton(PeriodTable.minuteToText(morning), morning) { h, m -> morning = h * 60 + m }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.WbTwilight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    Column(Modifier.weight(1f)) {
+                        Text("下午起始", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("第 ", fontSize = 13.sp)
+                            OutlinedTextField(
+                                aftText, { aftText = it.filter(Char::isDigit).take(2); err = null },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.width(58.dp)
+                            )
+                            Text(" 节", fontSize = 13.sp)
+                        }
+                    }
+                    TimePickerButton(PeriodTable.minuteToText(aftStart), aftStart) { h, m -> aftStart = h * 60 + m }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.NightsStay, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    Column(Modifier.weight(1f)) {
+                        Text("晚上起始", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("第 ", fontSize = 13.sp)
+                            OutlinedTextField(
+                                eveText, { eveText = it.filter(Char::isDigit).take(2); err = null },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.width(58.dp)
+                            )
+                            Text(" 节", fontSize = 13.sp)
+                        }
+                    }
+                    TimePickerButton(PeriodTable.minuteToText(eveStart), eveStart) { h, m -> eveStart = h * 60 + m }
+                }
+                err?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton({
+                val d = dur.toIntOrNull()?.coerceIn(15, 120)
+                val b = brk.toIntOrNull()?.coerceIn(0, 45)
+                val a = aftText.toIntOrNull()
+                val e = eveText.toIntOrNull()
+                val aftMax = (maxOdd - 2).coerceAtLeast(3)
+                when {
+                    d == null -> err = "每节时长需在 15~120 分钟"
+                    b == null -> err = "课间休息需在 0~45 分钟"
+                    a == null || a < 3 || a > aftMax || a % 2 == 0 -> err = "下午起始：填 3~$aftMax 的奇数节"
+                    e == null || e <= a || e > maxOdd || e % 2 == 0 -> err = "晚上起始：填 ${a + 2}~$maxOdd 的奇数节"
+                    else -> onGenerate(d, b, morning, a, aftStart, e, eveStart)
+                }
+            }) { Text("生成时间表") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("取消") } }
+    )
 }
 
 /** 开学日期/周次的统一归一说明：第 1 周永远是周一..周日，避免周次与星期错位。 */

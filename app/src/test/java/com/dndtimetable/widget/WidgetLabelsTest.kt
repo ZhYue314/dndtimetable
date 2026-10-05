@@ -1,8 +1,10 @@
-package com.dndtimetable.widget
+﻿package com.dndtimetable.widget
 
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -43,4 +45,27 @@ class WidgetLabelsTest {
         // 第二区条目恒为 isPast=false；即便传入 true，天差标签优先（不会串成「已上」）
         assertEquals("明日", courseTagLabel(dayOffset = 1, isPast = true, date = sunday))
     }
+
+    // ---- 今天无课的展示口径（修「放假期间首页无课、小组件却列出节后的课」）----
+
+    @Test
+    fun `今天有课时照常列出第二区`() {
+        assertTrue(listCourses(todayEmpty = false, nextDayOffset = 5))
+        assertTrue(listCourses(todayEmpty = false, nextDayOffset = 0))
+    }
+
+    @Test
+    fun `今天无课只列明天的课`() {
+        assertTrue(listCourses(todayEmpty = true, nextDayOffset = 1))
+        assertFalse(listCourses(todayEmpty = true, nextDayOffset = 2))
+        assertFalse(listCourses(todayEmpty = true, nextDayOffset = 4))
+        assertFalse(listCourses(todayEmpty = true, nextDayOffset = 0))   // 近 7 天都没课
+    }
+
+    @Test
+    fun `下次上课提示`() {
+        assertEquals("下次上课 9.13 周日", nextClassHint(sunday))
+        assertNull(nextClassHint(null))
+    }
 }
+

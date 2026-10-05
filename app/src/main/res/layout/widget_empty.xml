@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 空态提示（近期无课）：填满列表区并居中显示。
-     maxLines=1 + autoSizeTextType=none：防止桌面端（HyperOS 对无行数限制的
-     TextView 做字号自适应）把 14sp 缩成 ~13sp，与横条课程位（singleLine 14sp）不一致。 -->
+<!-- 空态提示（近期无课 / 今日无课+下次上课 两行）：填满列表区并居中显示。
+     autoSizeTextType=none：防止桌面端（HyperOS 对 TextView 做字号自适应）把 14sp 缩小；
+     maxLines=2（固定行数，不触发自适应）：第一行「今日无课」、第二行「下次上课 M.d 周X」。 -->
 <TextView xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_empty"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:gravity="center"
-    android:maxLines="1"
+    android:maxLines="2"
     android:autoSizeTextType="none"
     android:text="近期无课"
     android:textSize="14sp"

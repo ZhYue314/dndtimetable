@@ -35,7 +35,9 @@ import kotlinx.coroutines.launch
  * - 2×n      窄式条目：色条 + 课程名/教室 老师/时间段（图2 样式）
  * - n×m(n≥3) 宽式条目：色条 + 课程名/教室 老师，右侧两行时间（图3 样式）
  * 内容按「今天 + 明天」双区展示：今天的课没上完 → 上今天下明天；今天全上完 → 上明天下今天
- * （与 App 首页「今天/明天课程」一致）；今天无课则只显示最近有课日。
+ * （与 App 首页「今天/明天课程」一致）；今天无课：明天有课则列明天的课（带「明日」标），
+ * 再远的有课日不列课、只显示「今日无课 + 下次上课 M.d 周X」（与首页「今天没有课」口径一致，
+ * 修掉放假期间小组件列出节后课程、看起来像今天有课的 bug）。
  */
 class CourseWidgetProvider : AppWidgetProvider() {
 
@@ -80,7 +82,9 @@ class CourseWidgetProvider : AppWidgetProvider() {
             val colorMap: Map<String, Int>, // 课程名 → 色值（与 App 课表同算法同色）
             val nowMs: Long,
             val today: LocalDate,           // 头部日期（今天）
-            val nextDayDate: LocalDate?     // 第二区日期（≥3 天时标签显示 M.d）
+            val nextDayDate: LocalDate?,    // 第二区日期（≥3 天时标签显示 M.d）
+            /** 今天无课且明天也没课：空态第二行「下次上课 M.d 周X」；null = 近期无课。 */
+            val hint: String? = null
         )
 
         /** dp → 格子数（≥1）。系统报告 minSize 约 70*格数-30。 */
@@ -175,17 +179,22 @@ class CourseWidgetProvider : AppWidgetProvider() {
             val nextTl = nextDay?.let { buildTimeline(semester, courses, specials, periods, zone, it) } ?: emptyList()
             val nextDayOffset = nextDay?.let { it.toEpochDay() - today.toEpochDay() }?.toInt() ?: 0
 
-            val todaySeq = if (hasUnfinishedToday) orderToday(todayTl, todayDayStart, nowMs) else todayTl
-            // 归属显式标记：今天区 dayOffset=0（已上完 → isPast=true 显示「已上」）、
-            // 第二区 dayOffset=1/2/≥3（显示「明日/后天/M.d」）；不做相等性推断
-            val todayMarked = todaySeq.map {
-                it.copy(dayOffset = 0, isPast = stateOf(it, todayDayStart, nowMs) == STATE_PAST)
+            // 今天无课：只列明天的课（带「明日」标）；更远的有课日改为「今日无课 + 下次上课」提示
+            val show = listCourses(todayTl.isEmpty(), nextDayOffset)
+            val seq = if (!show) emptyList() else {
+                val todaySeq = if (hasUnfinishedToday) orderToday(todayTl, todayDayStart, nowMs) else todayTl
+                // 归属显式标记：今天区 dayOffset=0（已上完 → isPast=true 显示「已上」）、
+                // 第二区 dayOffset=1/2/≥3（显示「明日/后天/M.d」）；不做相等性推断
+                val todayMarked = todaySeq.map {
+                    it.copy(dayOffset = 0, isPast = stateOf(it, todayDayStart, nowMs) == STATE_PAST)
+                }
+                val nextMarked = nextTl.map { it.copy(dayOffset = nextDayOffset, isPast = false) }
+                if (hasUnfinishedToday) todayMarked + nextMarked else nextMarked + todayMarked
             }
-            val nextMarked = nextTl.map { it.copy(dayOffset = nextDayOffset, isPast = false) }
-            val seq = if (hasUnfinishedToday) todayMarked + nextMarked else nextMarked + todayMarked
+            val hint = if (show) null else nextClassHint(nextDay)
             // 与 App 课表同算法配色：全量启用课程 → 课程名 → 色值
             val colorMap = com.dndtimetable.domain.CourseColors.assign(courses.filter { it.enabled })
-            return WidgetData(status, semester, seq, colorMap, nowMs, today, nextDay)
+            return WidgetData(status, semester, seq, colorMap, nowMs, today, nextDay, hint)
         }
 
         /** 今天的展示序列：未上课（按时间序）→ 当前课 → 已上课（按时间序）。例：1,2,3 —— 开课前 1,2,3；第 1 节中 2,3,1。 */
@@ -245,9 +254,10 @@ class CourseWidgetProvider : AppWidgetProvider() {
 
         private fun fillSmall(views: RemoteViews, data: WidgetData) {
             views.setTextViewText(R.id.widget_status, if (data.status.silentNow) "🔕" else "🔔")
-            // 空态：近期无课（10sp 保证 1×1 内单行放下；恢复时回 11sp）
+            // 空态：今天没课也没明天的课 → 「下次上课 M.d 周X」（10sp 保证 1×1 内单行放下）；否则「近期无课」
             val empty = data.timeline.isEmpty()
-            views.setTextViewText(R.id.widget_next_time, if (empty) "近期无课" else data.status.nextClock ?: "—")
+            val emptyText = data.hint ?: "近期无课"
+            views.setTextViewText(R.id.widget_next_time, if (empty) emptyText else data.status.nextClock ?: "—")
             views.setTextViewTextSize(R.id.widget_next_time, TypedValue.COMPLEX_UNIT_SP, if (empty) 10f else 11f)
         }
 
@@ -259,13 +269,15 @@ class CourseWidgetProvider : AppWidgetProvider() {
             // reapply 可能复用已渲染的视图树，两个分支都要显式回置 gravity
             views.setInt(R.id.widget_row_course, "setGravity", if (e == null) Gravity.CENTER else Gravity.TOP)
             if (e != null) {
-                views.setTextViewText(R.id.widget_row_course, e.name)
+                // 条目带日期标志（明日/后天/M.d/已上）：挤在课名前，放假/跨天时不会被当成今天的课
+                val tag = courseTagLabel(e.dayOffset, e.isPast, data.nextDayDate)?.let { "$it " } ?: ""
+                views.setTextViewText(R.id.widget_row_course, tag + e.name)
                 views.setTextViewText(R.id.widget_row_room, e.room ?: "")
                 views.setTextViewText(R.id.widget_row_time_start, PeriodTable.minuteToText(e.startMin))
                 views.setTextViewText(R.id.widget_row_time_end, PeriodTable.minuteToText(e.endMin))
             } else {
-                views.setTextViewText(R.id.widget_row_course, "近期无课")
-                views.setTextViewText(R.id.widget_row_room, "")
+                views.setTextViewText(R.id.widget_row_course, if (data.hint != null) "今日无课" else "近期无课")
+                views.setTextViewText(R.id.widget_row_room, data.hint ?: "")
                 views.setTextViewText(R.id.widget_row_time_start, "")
                 views.setTextViewText(R.id.widget_row_time_end, "")
             }
@@ -291,18 +303,22 @@ class CourseWidgetProvider : AppWidgetProvider() {
             views.removeAllViews(R.id.widget_courses)
             val items = data.timeline.take(entries.coerceAtLeast(1))
             if (items.isEmpty()) {
-                // 空态：列表区显示居中「近期无课」（1×n / 2×n / n×m 通用）
+                // 空态：列表区居中「今日无课 + 下次上课」两行（或「近期无课」）；文本显式回置（reapply 复用视图树）
                 views.setViewVisibility(R.id.widget_courses, View.VISIBLE)
-                views.addView(R.id.widget_courses, RemoteViews(views.getPackage(), R.layout.widget_empty))
+                val empty = RemoteViews(views.getPackage(), R.layout.widget_empty)
+                empty.setTextViewText(R.id.widget_empty, data.hint?.let { "今日无课\n$it" } ?: "近期无课")
+                views.addView(R.id.widget_courses, empty)
                 return
             }
             views.setViewVisibility(R.id.widget_courses, View.VISIBLE)
             val textStyle = rowLayout == R.layout.widget_narrow_text_row
             items.forEach { it ->
                 val row = RemoteViews(views.getPackage(), rowLayout)
+                // 日期标志（明日/后天/M.d/已上）：窄版没有时间行可挤，放课名前
+                val tag = courseTagLabel(it.dayOffset, it.isPast, data.nextDayDate)?.let { "$it " } ?: ""
                 if (textStyle) {
                     // 1×n 文字版：课程名（可两行）+ 地址（仅字母数字），无时间行（挤空间给更多条目）
-                    row.setTextViewText(R.id.widget_narrow_name, it.name)
+                    row.setTextViewText(R.id.widget_narrow_name, tag + it.name)
                     row.setTextViewText(R.id.widget_narrow_addr, shortRoom(it.room) ?: "")
                 } else {
                     row.setInt(R.id.widget_bar, "setBackgroundColor", courseColor(data, it.name))

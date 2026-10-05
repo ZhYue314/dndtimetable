@@ -70,9 +70,14 @@ fun openAutoStartSettings(context: Context): Boolean {
     AppLog.a("去授权: 自启动/后台保活")
     val detail = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
         .setData(Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    if (runCatching { context.startActivity(detail) }.isSuccess) return true
+    if (runCatching { context.startActivity(detail) }.isSuccess) {
+        AppLog.a("权限页路径 自启动 → 应用详情")
+        return true
+    }
     copyAppNameForSearch(context)
-    return openComponent(context, detectRomFamily().autostart)
+    val ok = openComponent(context, detectRomFamily().autostart)
+    if (!ok) AppLog.a("权限页路径 自启动 → 全部失败")
+    return ok
 }
 
 /** 兜底的「自启动管理」列表页里定位本应用用：复制应用名到剪贴板并提示。 */
@@ -99,10 +104,16 @@ fun openBatterySettings(context: Context): Boolean {
     val pkg = context.packageName
     val detail = Intent("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")
         .setData(Uri.parse("package:$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    if (runCatching { context.startActivity(detail) }.isSuccess) return true
+    if (runCatching { context.startActivity(detail) }.isSuccess) {
+        AppLog.a("权限页路径 省电 → IGNORE_BATTERY_OPTIMIZATIONS(直达)")
+        return true
+    }
     val list = Intent("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    if (runCatching { context.startActivity(list) }.isSuccess) return true
+    if (runCatching { context.startActivity(list) }.isSuccess) {
+        AppLog.a("权限页路径 省电 → 电池优化列表页")
+        return true
+    }
     return openComponent(context, detectRomFamily().battery)
 }
 
@@ -110,9 +121,14 @@ private fun openComponent(context: Context, cp: ComponentName?): Boolean {
     if (cp != null && runCatching {
             context.startActivity(Intent().setComponent(cp).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.isSuccess
-    ) return true
+    ) {
+        AppLog.a("权限页路径 → ROM组件 ${cp.className.substringAfterLast('.')}")
+        return true
+    }
     // 兜底：直接打开应用详情（各 ROM 通用）
     val detail = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
         .setData(Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    return runCatching { context.startActivity(detail) }.isSuccess
+    val ok = runCatching { context.startActivity(detail) }.isSuccess
+    AppLog.a("权限页路径 → 应用详情(兜底) ${if (ok) "成功" else "失败"}")
+    return ok
 }

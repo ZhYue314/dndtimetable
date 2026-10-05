@@ -198,34 +198,38 @@ fun DiagnoseScreen(vm: MainViewModel, onBack: () -> Unit) {
     val notifGranted = !notifNeeded ||
         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     val family = detectRomFamily()
-    var step = 0
+    // 日历权限是运行时权限（系统弹窗）：请求结果写日志，与其他授权路径一起收集
+    val calPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        AppLog.a("日历权限请求结果 $r")
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         AppHeader("运行自检", onBack)
         Text("静音没生效时按顺序检查：权限 → 调度 → 手机实测。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        PermissionStep(
-            index = ++step, title = "通知使用权", required = true, granted = home.dndGranted,
-            desc = "没有它不能自动免打扰/静音。", actionLabel = "去授权", onAction = { openDndSettings(context) }
-        )
-        if (exactNeeded) PermissionStep(
-            index = ++step, title = "精确闹钟", required = true, granted = exactGranted,
-            desc = "没有它上下课可能延迟数分钟。", actionLabel = "去开启", onAction = { requestExactAlarm(context) }
-        )
-        if (notifNeeded) PermissionStep(
-            index = ++step, title = "通知权限", required = false, granted = notifGranted,
-            desc = "没有它看不到状态通知与提醒（不影响静音）。", actionLabel = "去开启", onAction = { openAppNotificationSettings(context) }
-        )
-        PermissionStep(
-            index = ++step, title = "后台保活", required = false, granted = null,
-            desc = "${family.keepAliveHint}；系统无法检测，清后台后闹钟不触发多半是这项没开。",
-            actionLabel = null, onAction = {},
-            extra = {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton({ openAutoStartSettings(context) }, Modifier.weight(1f)) { Text("设置自启动", maxLines = 1) }
-                    OutlinedButton({ openBatterySettings(context) }, Modifier.weight(1f)) { Text("省电设置", maxLines = 1) }
-                }
+        // 权限自检：每项无论是否已授权都可点，直达本 ROM 的权限页——跳转路径写入日志，
+        // 用于收集不同机型「授权入口在哪、走哪条 Intent、通不通」
+        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("权限自检", fontWeight = FontWeight.SemiBold)
+            Text(
+                "点任意一项直达本 ROM 的对应设置页（已授权也可点，用于验证路径）；跳转与授权结果都会写入日志。",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                "后台保活无法程序化检测：${family.keepAliveHint}",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(4.dp))
+            ProbeRow("通知使用权", home.dndGranted) { openDndSettings(context) }
+            if (exactNeeded) ProbeRow("精确闹钟", exactGranted) { requestExactAlarm(context) }
+            if (notifNeeded) ProbeRow("通知权限", notifGranted) { openAppNotificationSettings(context) }
+            ProbeRow("日历权限（导入系统日历用）", CalendarImport.hasPermission(context)) {
+                if (CalendarImport.hasPermission(context)) AppLog.a("日历权限 已授予，无需请求")
+                else calPermLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
             }
-        )
+            ProbeRow("桌面快捷方式（固定小组件）", null) { openWidgetPermSettings(context) }
+            ProbeRow("自启动 / 后台保活", null) { openAutoStartSettings(context) }
+            ProbeRow("省电白名单", null) { openBatterySettings(context) }
+        } }
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("调度状态", fontWeight = FontWeight.SemiBold)
             // 有效值 = 开关 && 已授权（未授权等效关闭），并区分原因方便排障
@@ -294,6 +298,26 @@ fun DiagnoseScreen(vm: MainViewModel, onBack: () -> Unit) {
             text = { Text(it, fontSize = 12.sp) },
             confirmButton = { TextButton({ mediaResult = null }) { Text("知道了") } }
         )
+    }
+}
+
+/**
+ * 权限自检行：整行可点（已授权也可点——用于反复验证/收集本 ROM 的权限页路径，跳转记入日志）。
+ * granted=null 表示系统无法检测（如保活类设置），只提供入口不显示状态。
+ */
+@Composable
+private fun ProbeRow(title: String, granted: Boolean?, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, Modifier.weight(1f), fontSize = 14.sp)
+        if (granted != null) Text(
+            if (granted) "已开启" else "未开启",
+            fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            color = if (granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+        )
+        Text(" ›", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

@@ -329,37 +329,47 @@ fun openDndSettings(context: Context) {
     val detail = Intent("android.settings.NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS")
         .setData(Uri.fromParts("package", context.packageName, null))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    if (runCatching { context.startActivity(detail) }.isSuccess) return
-    runCatching {
+    if (runCatching { context.startActivity(detail) }.isSuccess) {
+        AppLog.a("权限页路径 通知使用权 → NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS")
+        return
+    }
+    val ok = runCatching {
         context.startActivity(
             Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
-    }
+    }.isSuccess
+    AppLog.a("权限页路径 通知使用权 → ${if (ok) "NOTIFICATION_POLICY_ACCESS_SETTINGS(回退)" else "打开失败"}")
 }
 
 /** 精确闹钟：带 package 才直达本应用页（不带则各 ROM 显示应用列表，用户找不到入口）。Android 12+ 才有此页。 */
 fun requestExactAlarm(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     AppLog.a("去授权: 精确闹钟")
-    runCatching {
+    val ok = runCatching {
         context.startActivity(
             Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
                 .setData(Uri.fromParts("package", context.packageName, null))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
-    }
+    }.isSuccess
+    AppLog.a("权限页路径 精确闹钟 → ${if (ok) "REQUEST_SCHEDULE_EXACT_ALARM" else "打开失败"}")
 }
 
 /** 本应用通知设置页（顶部「允许通知」总开关）；无此页的旧 ROM 回退应用详情。 */
 fun openAppNotificationSettings(context: Context) {
     AppLog.a("去授权: 通知权限")
-    runCatching {
+    val ok = runCatching {
         context.startActivity(
             Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
-    }.onFailure { openAppDetails(context) }
+    }.isSuccess
+    if (ok) AppLog.a("权限页路径 通知权限 → APP_NOTIFICATION_SETTINGS")
+    else {
+        AppLog.a("权限页路径 通知权限 → 回退应用详情")
+        openAppDetails(context)
+    }
 }
 
 /** 各 ROM 通用的兜底：应用详情页。 */
@@ -403,8 +413,11 @@ fun openWidgetPermSettings(context: Context) {
         val miui = Intent().setComponent(
             ComponentName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
         ).putExtra("extra_pkgname", context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(miui) }.onFailure { openAppDetails(context) }
+        val ok = runCatching { context.startActivity(miui) }.isSuccess
+        AppLog.a("权限页路径 桌面快捷方式 → ${if (ok) "安全中心 PermissionsEditor" else "回退应用详情"}")
+        if (!ok) openAppDetails(context)
     } else {
+        AppLog.a("权限页路径 桌面快捷方式 → 应用详情")
         openAppDetails(context)
     }
 }

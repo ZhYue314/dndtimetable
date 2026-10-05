@@ -212,6 +212,9 @@ fun CourseGridScreen(
     onWebImport: () -> Unit,
     pendingAddMenu: Boolean = false,
     onAddMenuConsumed: () -> Unit = {},
+    /** 使用帮助第四页带来的待执行添加方式（manual/text/excel/web/ai），消费后置 null。 */
+    pendingAddAction: String? = null,
+    onAddActionConsumed: () -> Unit = {},
     sharedFile: Uri? = null,
     sharedText: String? = null,
     sharedImage: Boolean = false,
@@ -254,6 +257,30 @@ fun CourseGridScreen(
             filePreviewErr = null
             vm.previewFileImport(context, uri) { res, err -> filePreview = res; filePreviewErr = err }
         }
+    }
+
+    // 「添加内容」的五个动作：添加菜单与使用帮助第四页卡片共用同一入口
+    fun doAddAction(action: String) {
+        when (action) {
+            "manual" -> onAdd(null)
+            "text" -> showImportText = true
+            "excel" -> {
+                importName = ""
+                importIntoNew = true   // 默认新建课表（避免误覆盖）
+                vm.nextDefaultScheduleName { importName = it }
+                showImport = true
+            }
+            "web" -> onWebImport()
+            "ai" -> showAiPrompt = true
+        }
+    }
+
+    // 使用帮助第四页点卡片：跳转过来后直接打开对应添加方式
+    LaunchedEffect(pendingAddAction) {
+        val action = pendingAddAction ?: return@LaunchedEffect
+        AppLog.a("使用帮助 → 选择添加方式 $action")
+        doAddAction(action)
+        onAddActionConsumed()
     }
 
     // 设置页「我的课表 → 添加」跳过来：自动弹「添加内容」菜单（完整选项）
@@ -415,17 +442,11 @@ fun CourseGridScreen(
     if (showAddMenu) {
         AddContentDialog(
             onDismiss = { showAddMenu = false },
-            onManual = { AppLog.a("添加内容 → 手动添加课程"); onAdd(null) },
-            onTextImport = { AppLog.a("添加内容 → 文字导入课表"); showImportText = true },
-            onExcelImport = {
-                AppLog.a("添加内容 → 文件导入课表")
-                importName = ""
-                importIntoNew = true   // 默认新建课表（避免误覆盖）
-                vm.nextDefaultScheduleName { importName = it }
-                showImport = true
-            },
-            onWebImport = { AppLog.a("添加内容 → 教务网页导入"); onWebImport() },
-            onAiPrompt = { AppLog.a("添加内容 → AI 生成课表"); showAiPrompt = true }
+            onManual = { AppLog.a("添加内容 → 手动添加课程"); doAddAction("manual") },
+            onTextImport = { AppLog.a("添加内容 → 文字导入课表"); doAddAction("text") },
+            onExcelImport = { AppLog.a("添加内容 → 文件导入课表"); doAddAction("excel") },
+            onWebImport = { AppLog.a("添加内容 → 教务网页导入"); doAddAction("web") },
+            onAiPrompt = { AppLog.a("添加内容 → AI 生成课表"); doAddAction("ai") }
         )
     }
 

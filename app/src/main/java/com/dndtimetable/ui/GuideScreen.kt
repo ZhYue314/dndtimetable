@@ -185,7 +185,9 @@ fun GuideScreen(
     onPageChange: (Int) -> Unit,
     onDone: () -> Unit,
     onGotoCourses: () -> Unit,
-    onAddCourses: () -> Unit
+    onAddCourses: () -> Unit,
+    /** 第四页卡片点击：跳课表页并直接打开对应添加方式（manual/text/excel/web/ai）。 */
+    onPickAction: (String) -> Unit = {}
 ) {
     val home by vm.homeStatus.collectAsState()
     val courses by vm.courses.collectAsState()
@@ -231,7 +233,7 @@ fun GuideScreen(
                     0 -> GuideIntroPage()
                     1 -> GuidePermissionPage(vm, home.dndGranted, exactNeeded, exactGranted, notifNeeded, notifGranted)
                     2 -> GuideSemesterPage(vm, semesterSave)
-                    else -> GuideCoursePage(courses.size, onGotoCourses)
+                    else -> GuideCoursePage(courses.size, onGotoCourses, onPickAction)
                 }
             }
         }
@@ -386,9 +388,9 @@ fun GuideSemesterPage(vm: MainViewModel, saveHolder: MutableState<(() -> Boolean
     }
 }
 
-/** 第四页：添加课表；已有课程则显示完成状态。 */
+/** 第四页：添加课表；已有课程则显示完成状态。点击卡片直达课表页对应添加方式（[onPick]）。 */
 @Composable
-fun GuideCoursePage(courseCount: Int, onGotoCourses: () -> Unit) {
+fun GuideCoursePage(courseCount: Int, onGotoCourses: () -> Unit, onPick: (String) -> Unit) {
     GuidePage {
         if (courseCount > 0) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -400,27 +402,33 @@ fun GuideCoursePage(courseCount: Int, onGotoCourses: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onGotoCourses, Modifier.fillMaxWidth()) { Text("回到课表页") }
         } else {
-            Text("最后一步：把课程加进课表。课表页右上「＋」有以下方式：", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("最后一步：把课程加进课表。课表页右上「＋」有以下方式（点卡片直接进入）：", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(8.dp))
-            GuideItem(Icons.Rounded.Person, "手动添加", "课程少时逐门录入；第一次使用推荐先试这个。")
-            GuideItem(Icons.Rounded.DateRange, "Excel/CSV 导入", "教务系统导出的课表文件（.xls/.xlsx/.csv）可直接导入。")
-            GuideItem(Icons.Rounded.Place, "教务网页导入", "在 App 内登录教务系统，进入课表页面一键抓取导入。")
-            GuideItem(Icons.Rounded.ContentCopy, "文字导入", "粘贴大模型生成的文字，或同学分享的课表文字。")
-            GuideItem(Icons.Rounded.Add, "用 AI 生成", "复制提示词给豆包等大模型（附课表截图），把生成结果粘贴或选文件导回。")
+            GuideItem(Icons.Rounded.Person, "手动添加", "课程少时逐门录入；第一次使用推荐先试这个。", onClick = { onPick("manual") })
+            GuideItem(Icons.Rounded.DateRange, "Excel/CSV 导入", "教务系统导出的课表文件（.xls/.xlsx/.csv）可直接导入。", onClick = { onPick("excel") })
+            GuideItem(Icons.Rounded.Place, "教务网页导入", "在 App 内登录教务系统，进入课表页面一键抓取导入。", onClick = { onPick("web") })
+            GuideItem(Icons.Rounded.ContentCopy, "文字导入", "粘贴大模型生成的文字，或同学分享的课表文字。", onClick = { onPick("text") })
+            GuideItem(Icons.Rounded.Add, "用 AI 生成", "复制提示词给豆包等大模型（附课表截图），把生成结果粘贴或选文件导回。", onClick = { onPick("ai") })
         }
     }
 }
 
-/** 引导说明卡：图标 + 标题 + 说明（无操作）。 */
+/** 引导说明卡：图标 + 标题 + 说明；[onClick] 非空时整卡可点并显示「›」。 */
 @Composable
-fun GuideItem(icon: ImageVector, title: String, desc: String) {
-    Card(Modifier.fillMaxWidth()) { Row(Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
-        Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.width(10.dp))
-        Column {
-            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            Text(desc, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+fun GuideItem(icon: ImageVector, title: String, desc: String, onClick: (() -> Unit)? = null) {
+    Card(if (onClick != null) Modifier.fillMaxWidth().clickable(onClick = onClick) else Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
+            Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(desc, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (onClick != null) {
+                Spacer(Modifier.width(6.dp))
+                Text("›", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+            }
         }
-    } }
+    }
 }
 

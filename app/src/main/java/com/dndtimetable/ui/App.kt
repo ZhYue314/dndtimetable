@@ -222,6 +222,8 @@ fun App(
     var guideFrom by remember { mutableStateOf<Screen>(Screen.Home) }   // 引导页返回目标
     // 「我的课表 → 添加」：跳到课表页并自动弹「添加内容」菜单（完整选项，含手动添加）
     var pendingAddMenu by remember { mutableStateOf(false) }
+    // 使用帮助第四页点卡片：跳到课表页并直接打开对应添加方式（manual/text/excel/web/ai）
+    var pendingAddAction by remember { mutableStateOf<String?>(null) }
     var guidePage by remember { mutableStateOf(0) }   // 引导页当前步骤：去课表添加后返回时停在原步骤
     val settingsScroll = rememberScrollState()   // 设置页滚动位置：跨二级页返回时保持
     val guideSeen by vm.guideSeen.collectAsState()
@@ -295,6 +297,8 @@ fun App(
                     onWebImport = { screen = Screen.WebImport },
                     pendingAddMenu = pendingAddMenu,
                     onAddMenuConsumed = { pendingAddMenu = false },
+                    pendingAddAction = pendingAddAction,
+                    onAddActionConsumed = { pendingAddAction = null },
                     sharedFile = sharedFile,
                     sharedText = sharedText,
                     sharedImage = sharedImage,
@@ -335,7 +339,9 @@ fun App(
                     // 引导完成标记统一在「走到最后一页」时写（见上方 LaunchedEffect(guidePage)）
                     onGotoCourses = { coursesFrom = Screen.Guide; screen = Screen.Courses },
                     // 末页「去添加课表」（还没有课程时）：同上 + 自动弹「添加内容」菜单
-                    onAddCourses = { coursesFrom = Screen.Guide; pendingAddMenu = true; screen = Screen.Courses }
+                    onAddCourses = { coursesFrom = Screen.Guide; pendingAddMenu = true; screen = Screen.Courses },
+                    // 第四页五张卡片：跳课表页并直接进入对应添加方式
+                    onPickAction = { act -> coursesFrom = Screen.Guide; pendingAddAction = act; screen = Screen.Courses }
                 )
             }
         }

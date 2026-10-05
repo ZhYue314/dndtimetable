@@ -67,6 +67,7 @@ fun detectRomFamily(): RomFamily {
  * 2. 详情页打不开时才进本 ROM 的自启动管理列表，先复制应用名，方便用户在列表页搜索。
  */
 fun openAutoStartSettings(context: Context): Boolean {
+    AppLog.a("去授权: 自启动/后台保活")
     val detail = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
         .setData(Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     if (runCatching { context.startActivity(detail) }.isSuccess) return true
@@ -94,6 +95,7 @@ private fun copyAppNameForSearch(context: Context) {
  * 注意：无 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 权限时类原生会抛 SecurityException——正是我们期望的降级信号。
  */
 fun openBatterySettings(context: Context): Boolean {
+    AppLog.a("去授权: 省电白名单")
     val pkg = context.packageName
     val detail = Intent("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")
         .setData(Uri.parse("package:$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

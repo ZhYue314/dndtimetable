@@ -173,6 +173,7 @@ object SilentExecutor {
         // 已在有效会话中：不重复记录课前状态（否则恢复时会还原成"静音中"）；
         // 快照陈旧（无快照/强停或关机遗留的上一会话）则按新会话重记，避免按过期状态还原。
         if (store.loadFilter() == null || store.isSessionStale()) {
+            AppLog.a("静音会话开始 方式=静音${cfg.silent}/媒体${cfg.media}/免打扰${cfg.filter}")
             store.savePreStart(dnd.currentFilter(), dnd.currentRingerMode())
             store.savePrePolicy(dnd.currentPolicy3())   // PRIORITY+策略会覆盖全局策略，课后必须还原
             // 记录会话所属课表：切表后 scheduleNext 据此收尾旧会话（否则旧表免打扰/通知一直挂着）
@@ -395,6 +396,7 @@ object SilentExecutor {
         // 一次性读出快照后立即失效会话：后续 filter 写操作触发的
         // INTERRUPTION_FILTER_CHANGED 广播不会再被 reapplyAfterDndChange 补打回去（防"关不掉"）
         val prevFilter = store.loadFilter()
+        if (prevFilter != null) AppLog.a("静音会话结束")
         val prevRinger = store.loadRinger()
         val appliedFilter = store.loadAppliedFilter()
         val applied = store.loadApplied()

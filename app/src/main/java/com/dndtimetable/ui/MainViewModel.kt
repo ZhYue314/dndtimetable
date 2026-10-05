@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
@@ -103,6 +104,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             val sid = ScheduleHelper.ensureDefaultSchedule()   // 首次启动/迁移后保证有活动课表
+            // 日志档位：新装默认「详细」（记录首次使用/授权过程），帮助完成时自动关；
+            // 老用户升级（帮助已看过、档位从未设置）→ 启动即关回「仅操作日志」，维持原行为
+            runCatching {
+                if (AppGraph.settings.guideSeen.first() && !AppLog.configured(getApplication())) {
+                    AppLog.setLevel(getApplication(), AppLog.Level.OFF)
+                }
+            }
             // 老用户升级：开学日期归一到周一（空课表）、补种内置节假日/调休日、网络课默认不静音（都幂等）
             runCatching { ScheduleHelper.normalizeScheduleAnchors() }
             runCatching { ScheduleHelper.seedBuiltinHolidays(AppGraph.db.semesterDao().byIdOnce(sid)) }
@@ -125,6 +133,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun checkUpdate() {
         if (_updateState.value.phase == UpdatePhase.CHECKING) return
         _updateState.value = UpdateState(UpdatePhase.CHECKING)
+        AppLog.a("检查更新")
         viewModelScope.launch {
             val latest = withContext(Dispatchers.IO) { UpdateChecker.fetchLatest() }
             val app = getApplication<Application>()
@@ -136,6 +145,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     UpdateState(UpdatePhase.READY, latest.version, latest.apkUrl)
                 else -> UpdateState(UpdatePhase.LATEST)
             }
+            AppLog.a("检查更新结果 ${_updateState.value.phase} ${_updateState.value.version ?: ""}")
         }
     }
 
@@ -144,6 +154,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val st = _updateState.value
         if (st.phase != UpdatePhase.READY || st.apkUrl == null) { onDone(null); return }
         _updateState.value = st.copy(phase = UpdatePhase.DOWNLOADING)
+        AppLog.a("下载更新 ${st.version}")
         viewModelScope.launch {
             val file = withContext(Dispatchers.IO) {
                 val dest = File(File(getApplication<Application>().cacheDir, "share").apply { mkdirs() },
@@ -151,6 +162,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (UpdateChecker.download(st.apkUrl, dest)) dest else null
             }
             _updateState.value = if (file != null) st else UpdateState(UpdatePhase.FAILED)
+            AppLog.a("下载更新结果 ${if (file != null) "成功" else "失败"} ${st.version}")
             onDone(file)
         }
     }
@@ -178,6 +190,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 特殊日期页「立即同步节假日」：多源拉取 → 缓存 → 注入 → 重新播种 → 重排，回调结果文案。 */
     fun syncHolidays(onResult: (String) -> Unit) = viewModelScope.launch {
         val ok = runCatching { refreshHolidayTable() }.getOrDefault(false)
+        AppLog.a("手动同步节假日 成功=$ok")
         onResult(
             if (ok) "已同步：放假与调休已更新"
             else "同步失败，仍用内置/缓存表"
@@ -277,8 +290,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     val dndOn: StateFlow<Boolean> = merge(
         flow {
+            var last: Boolean? = null
             while (true) {
-                emit(phoneQuiet())
+                val q = phoneQuiet()
+                // 只记变化（用户在快捷开关/音量键改的静音状态）：还原「用户当时做了什么」
+                if (last != null && last != q) {
+                    AppLog.a("系统静音状态 ${if (last) "静音" else "正常"} → ${if (q) "静音" else "正常"}")
+                }
+                last = q
+                emit(q)
                 delay(2000)
             }
             // 轮询是 4 次系统 IPC，放 IO 线程：不占主线程帧（StateFlow 发射线程安全）
@@ -365,21 +385,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             ScheduleHelper.scheduleNext(getApplication())
             _dndOn.value = phoneQuiet()
+            logPermissionChanges()
+        }
+    }
+
+    /**
+     * 权限状态快照：与上次不同才记一条操作日志（首次进 App 记初始状态；用户从系统设置
+     * 返回后授权结果变化也会留痕）——导出日志即可看到「用户是否授权了」。
+     */
+    private var permSnap: String? = null
+    private fun logPermissionChanges() {
+        val ctx = getApplication<Application>()
+        val notif = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val s = "通知使用权=${dnd.isAccessGranted()} 精确闹钟=${AlarmScheduler.canScheduleExact(ctx)} 通知权限=$notif"
+        if (s != permSnap) {
+            permSnap = s
+            AppLog.a("授权结果 $s")
         }
     }
 
     fun addCourse(c: Course) = viewModelScope.launch {
+        AppLog.a("添加课程 ${c.name}")
         AppGraph.db.courseDao().insert(withOnlineDefault(c).copy(scheduleId = activeScheduleId.value)); refresh()
     }
     fun updateCourse(c: Course) = viewModelScope.launch {
+        AppLog.a("修改课程 ${c.name}")
         AppGraph.db.courseDao().update(c.copy(scheduleId = activeScheduleId.value)); refresh()
     }
     fun deleteCourse(c: Course) = viewModelScope.launch {
+        AppLog.a("删除课程 ${c.name}")
         AppGraph.db.courseDao().delete(c)
         AppGraph.db.courseDndRuleDao().deleteOfCourse(c.id)   // 连带清掉它的单节课免打扰规则
         refresh()
     }
     fun duplicateCourse(c: Course) = viewModelScope.launch {
+        AppLog.a("复制课程 ${c.name}")
         AppGraph.db.courseDao().insert(withOnlineDefault(c).copy(id = 0, scheduleId = activeScheduleId.value)); refresh()
     }
 
@@ -402,6 +444,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun saveSemester(startEpochDay: Long, totalWeeks: Int) = viewModelScope.launch {
+        AppLog.a("保存学期 ${LocalDate.ofEpochDay(startEpochDay)} 共$totalWeeks 周")
         val dao = AppGraph.db.semesterDao()
         val id = ScheduleHelper.ensureDefaultSchedule()
         // 学期锚点归一到周一：第 N 周必须是整周（周一..周日），否则周次与网格列错位
@@ -420,6 +463,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun renameSchedule(id: Long, name: String) = viewModelScope.launch {
+        AppLog.a("重命名课表 id=$id → $name")
         val cur = AppGraph.db.semesterDao().byIdOnce(id) ?: return@launch
         AppGraph.db.semesterDao().update(cur.copy(name = name))
     }
@@ -427,6 +471,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 删除非活动课表（含其课程、特殊日期与单节课免打扰规则）。 */
     fun deleteSchedule(id: Long) = viewModelScope.launch {
         if (id == activeScheduleId.value) return@launch
+        AppLog.a("删除课表 id=$id")
         AppGraph.db.semesterDao().delete(id)
         AppGraph.db.courseDao().deleteAllOf(id)
         AppGraph.db.specialDateDao().deleteAllOf(id)
@@ -435,14 +480,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refresh()
     }
     fun addSpecial(s: SpecialDate) = viewModelScope.launch {
+        AppLog.a("添加特殊日期 ${s.type} ${LocalDate.ofEpochDay(s.epochDay)}")
         AppGraph.db.specialDateDao().insert(s.copy(scheduleId = activeScheduleId.value)); refresh()
     }
-    fun deleteSpecial(s: SpecialDate) = viewModelScope.launch { AppGraph.db.specialDateDao().delete(s); refresh() }
+    fun deleteSpecial(s: SpecialDate) = viewModelScope.launch {
+        AppLog.a("删除特殊日期 ${s.type} ${LocalDate.ofEpochDay(s.epochDay)}")
+        AppGraph.db.specialDateDao().delete(s); refresh()
+    }
 
     // ---- 单门课的自动免打扰（本学期 / 本周 / 本节课三级） ----
 
     /** 课程整体策略（继承全局 / 关闭 / 单独方式）。 */
     fun setCourseDndPolicy(c: Course, policy: DndPolicy, custom: DndConfig? = null) = viewModelScope.launch {
+        AppLog.a("课程 ${c.name} 免打扰策略=$policy")
         val updated = c.copy(
             dndPolicy = policy,
             dndCode = if (policy == DndPolicy.CUSTOM) DndConfigCode.encode(custom ?: DndConfig()) else null
@@ -456,6 +506,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         c: Course, dateStart: Long, dateEnd: Long,
         periodStart: Int? = null, periodEnd: Int? = null, on: Boolean
     ) = viewModelScope.launch {
+        AppLog.a("课程 ${c.name} 单节课免打扰规则 on=$on")
         val dao = AppGraph.db.courseDndRuleDao()
         // 同范围已有规则 → 直接改开关，避免重复行；否则插入一条新规则
         val exist = dao.allOnce(activeScheduleId.value).firstOrNull {
@@ -475,11 +526,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 内置法定节假日开关：关 = 该假期不拦截免打扰。 */
     fun setSpecialEnabled(s: SpecialDate, on: Boolean) =
-        viewModelScope.launch { AppGraph.db.specialDateDao().update(s.copy(enabled = on)); refresh() }
+        viewModelScope.launch {
+            AppLog.a("特殊日期开关 ${s.name ?: s.type}=$on")
+            AppGraph.db.specialDateDao().update(s.copy(enabled = on)); refresh()
+        }
 
     /** 修改特殊日期（含内置节假日的日期调整）。 */
     fun updateSpecial(s: SpecialDate) =
-        viewModelScope.launch { AppGraph.db.specialDateDao().update(s); refresh() }
+        viewModelScope.launch {
+            AppLog.a("修改特殊日期 ${s.type} ${LocalDate.ofEpochDay(s.epochDay)}")
+            AppGraph.db.specialDateDao().update(s); refresh()
+        }
 
     fun setBufferPre(v: Int) = viewModelScope.launch { AppGraph.settings.setBufferPre(v); refresh() }
     fun setBufferPost(v: Int) = viewModelScope.launch { AppGraph.settings.setBufferPost(v); refresh() }
@@ -508,10 +565,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setTitlePre(v: String) = viewModelScope.launch { AppGraph.settings.setTitlePre(v); refresh() }
     fun setTitleBreak(v: String) = viewModelScope.launch { AppGraph.settings.setTitleBreak(v); refresh() }
     fun setTitleInClass(v: String) = viewModelScope.launch { AppGraph.settings.setTitleInClass(v); refresh() }
-
     /** 标记新手引导已看（「开始使用」或返回时调用）。 */
-    fun setGuideSeen(b: Boolean) = viewModelScope.launch { AppGraph.settings.setGuideSeen(b) }
-
+    fun setGuideSeen(b: Boolean) = viewModelScope.launch {
+        AppGraph.settings.setGuideSeen(b)
+        // 新装默认「详细」日志：使用帮助走完自动降为「仅操作日志」（用户手动调过档位则不覆盖）
+        if (b && !AppLog.configured(getApplication())) {
+            AppLog.setLevel(getApplication(), AppLog.Level.OFF)
+            AppLog.a("帮助完成，详细日志自动关闭（仅保留操作日志）")
+        }
+    }
     /** 兼容模式开关（开发者选项）：强制降音量屏蔽。 */
     fun setForceZeroVolume(b: Boolean) = viewModelScope.launch {
         AppGraph.settings.setForceZeroVolume(b)
@@ -551,6 +613,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (muteReadback1 || muteReadback2) "读回均表示支持 → 请播放音乐确认是否真的无声；若仍有声请开启「强制降音量屏蔽」"
             else "本机不支持静音标记 → 已自动降音量兜底（可开启「强制降音量屏蔽」固定该行为）"
         AppLog.w("dndtimetable", "媒体屏蔽自检: " + msg.replace("\n", " | "))
+        AppLog.a("开发者 媒体屏蔽自检")
         onResult(msg)
     }
 
@@ -576,6 +639,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * 节次时间表/特殊日期不随分享覆盖（导入方保持本地设置）。
      */
     fun buildShareText(scheduleId: Long? = null, onResult: (String) -> Unit) = viewModelScope.launch {
+        AppLog.a("生成课表分享文字")
         val sid = scheduleId ?: ScheduleHelper.ensureDefaultSchedule()
         val sem = AppGraph.db.semesterDao().byIdOnce(sid) ?: return@launch
         val courses = AppGraph.db.courseDao().allCoursesOnce(sid).filter { it.enabled }
@@ -601,6 +665,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 导出：汇总全部课表/课程/特殊日期/规则/节次表，写出 JSON 到用户选择的文件（SAF）。 */
     fun exportBackup(uri: Uri, onResult: (String) -> Unit) = viewModelScope.launch {
+        AppLog.a("导出备份文件")
         try {
             val snap = BackupCodec.Snapshot(
                 activeScheduleId = AppGraph.settings.getActiveScheduleId(),
@@ -617,16 +682,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val ok = withContext(Dispatchers.IO) {
                 getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } != null
             }
-            onResult(if (ok) "已导出：${snap.schedules.size} 个课表 · ${snap.courses.size} 门课程 · ${snap.specials.size} 条假期/调休" else "无法写入所选文件")
+            val msg = if (ok) "已导出：${snap.schedules.size} 个课表 · ${snap.courses.size} 门课程 · ${snap.specials.size} 条假期/调休" else "无法写入所选文件"
+            AppLog.a("导出备份结果 $msg")
+            onResult(msg)
         } catch (e: Exception) {
+            AppLog.a("导出备份失败 ${e.message}")
             onResult(e.message ?: "导出失败")
         }
     }
 
     /** 导出调试日志（运行自检页「调试日志」）：old+当前日志拼成文本，写到用户选择的文件。 */
     fun exportLog(uri: Uri, onResult: (String) -> Unit) = viewModelScope.launch {
+        AppLog.a("导出日志文件")
         val text = withContext(Dispatchers.IO) { AppLog.exportText() }
-        if (text.isEmpty()) { onResult("暂无日志"); return@launch }
+        if (text.isEmpty()) { AppLog.a("导出日志结果 暂无日志"); onResult("暂无日志"); return@launch }
         val ok = withContext(Dispatchers.IO) {
             runCatching {
                 getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
@@ -634,19 +703,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 } != null
             }.getOrDefault(false)
         }
+        AppLog.a("导出日志结果 ${if (ok) "成功" else "无法写入所选文件"}")
         onResult(if (ok) "日志已导出" else "无法写入所选文件")
     }
 
     /** 恢复第一步：只解析不写库，交给 UI 预览（与导入同一原则：确认后才动数据）。 */
     fun previewBackup(context: Context, uri: Uri, onResult: (BackupCodec.Snapshot?, String?) -> Unit) {
         viewModelScope.launch {
+            AppLog.a("选择备份文件（恢复预览）")
             try {
                 val text = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                         ?: throw Exception("无法读取文件")
                 }
-                onResult(BackupCodec.decode(text), null)
+                val snap = BackupCodec.decode(text)
+                AppLog.a("备份解析成功 ${snap.schedules.size}课表/${snap.courses.size}课程/${snap.specials.size}假期")
+                onResult(snap, null)
             } catch (e: Exception) {
+                AppLog.a("备份解析失败 ${e.message}")
                 onResult(null, e.message ?: "备份解析失败")
             }
         }
@@ -654,6 +728,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 恢复第二步：覆盖当前全部数据（事务里先清后写，避免写一半）。 */
     fun applyBackup(snap: BackupCodec.Snapshot, onResult: (String) -> Unit) = viewModelScope.launch {
+        AppLog.a("恢复备份 ${snap.schedules.size} 课表/${snap.courses.size} 课程")
         try {
             AppGraph.db.withTransaction {
                 AppGraph.db.courseDao().deleteEverything()
@@ -672,14 +747,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             AppGraph.settings.setActiveScheduleId(snap.activeScheduleId)
             runCatching { ScheduleHelper.seedBuiltinHolidays(AppGraph.db.semesterDao().byIdOnce(snap.activeScheduleId)) }
             refresh()
-            onResult("已恢复：${snap.schedules.size} 个课表 · ${snap.courses.size} 门课程 · ${snap.specials.size} 条假期/调休")
+            val msg = "已恢复：${snap.schedules.size} 个课表 · ${snap.courses.size} 门课程 · ${snap.specials.size} 条假期/调休"
+            AppLog.a("恢复备份结果 $msg")
+            onResult(msg)
         } catch (e: Exception) {
+            AppLog.a("恢复备份失败 ${e.message}")
             onResult(e.message ?: "恢复失败")
         }
     }
 
     /** 导出活动课表为 .ics（系统日历可直接导入；按实际口径展开，含放假跳过与调休补课）。 */
     fun exportIcs(uri: Uri, onResult: (String) -> Unit) = viewModelScope.launch {
+        AppLog.a("导出 .ics 日历文件")
         try {
             val sid = ScheduleHelper.ensureDefaultSchedule()
             val sem = AppGraph.db.semesterDao().byIdOnce(sid) ?: throw Exception("请先设置学期")
@@ -693,8 +772,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } != null
             }
             val n = text.split("BEGIN:VEVENT").size - 1
-            onResult(if (ok) "已导出 $n 节课" else "无法写入所选文件")
+            val msg = if (ok) "已导出 $n 节课" else "无法写入所选文件"
+            AppLog.a("导出 .ics 结果 $msg")
+            onResult(msg)
         } catch (e: Exception) {
+            AppLog.a("导出 .ics 失败 ${e.message}")
             onResult(e.message ?: "导出失败")
         }
     }
@@ -708,6 +790,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 一键把当前课表写入系统日历：先清上次导入的（防重复），remindMin>0 时每节课提前提醒。 */
     fun importToCalendar(calendarId: Long, remindMin: Int, onResult: (String) -> Unit) = viewModelScope.launch {
+        AppLog.a("导入系统日历 calendarId=$calendarId 提前$remindMin 分钟")
         try {
             val sid = ScheduleHelper.ensureDefaultSchedule()
             val sem = AppGraph.db.semesterDao().byIdOnce(sid) ?: throw Exception("请先设置学期")
@@ -719,18 +802,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
             if (events.isEmpty()) throw Exception("按当前学期展开后没有课程")
             val n = withContext(Dispatchers.IO) { CalendarImport.replaceAll(getApplication(), calendarId, events, remindMin) }
-            onResult("已导入 $n 节课到日历" + if (remindMin > 0) "（提前 $remindMin 分钟提醒）" else "")
+            val msg = "已导入 $n 节课到日历" + if (remindMin > 0) "（提前 $remindMin 分钟提醒）" else ""
+            AppLog.a("导入系统日历结果 $msg")
+            onResult(msg)
         } catch (e: Exception) {
+            AppLog.a("导入系统日历失败 ${e.message}")
             onResult(e.message ?: "导入失败")
         }
     }
 
     /** 从系统日历移除本 App 导入的课程事件。 */
     fun removeFromCalendar(onResult: (String) -> Unit) = viewModelScope.launch {
+        AppLog.a("移除系统日历中的课表")
         try {
             val n = withContext(Dispatchers.IO) { CalendarImport.removeAll(getApplication()) }
-            onResult(if (n > 0) "已移除 $n 节课" else "没有本 App 导入的日历事件")
+            val msg = if (n > 0) "已移除 $n 节课" else "没有本 App 导入的日历事件"
+            AppLog.a("移除系统日历结果 $msg")
+            onResult(msg)
         } catch (e: Exception) {
+            AppLog.a("移除系统日历失败 ${e.message}")
             onResult(e.message ?: "移除失败")
         }
     }
@@ -770,6 +860,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 开发者：按指定静音配置模拟上课开启（临时切换，结束后还原设置）。 */
     fun devStartAs(silent: Boolean, media: Boolean, filter: Boolean) = viewModelScope.launch {
+        AppLog.a("开发者模拟 上课开启 silent=$silent media=$media filter=$filter")
         val app = getApplication<Application>()
         val text = fillWithCourse(AppGraph.settings.tplInClass.first(), useEndTime = true)
         val saved = AppGraph.settings.dndConfig.first()
@@ -780,34 +871,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _dndOn.value = phoneQuiet()
     }
     fun devShowSmallBreak() = viewModelScope.launch {
+        AppLog.a("开发者模拟 小课间通知")
         val app = getApplication<Application>()
         SilentExecutor.end(app)   // 课间=下课：解除静音，还原到课前状态
         StatusNotification.devShowStatus(app, AppGraph.settings.titleBreak.first(), fillWithCourse(AppGraph.settings.tplSmallBreak.first(), useEndTime = false))
         _dndOn.value = phoneQuiet()
     }
     fun devShowBigBreak() = viewModelScope.launch {
+        AppLog.a("开发者模拟 大课间通知")
         val app = getApplication<Application>()
         SilentExecutor.end(app)
         StatusNotification.devShowStatus(app, AppGraph.settings.titleBreak.first(), fillWithCourse(AppGraph.settings.tplBigBreak.first(), useEndTime = false))
         _dndOn.value = phoneQuiet()
     }
-    fun devTestReminder() = viewModelScope.launch { StatusNotification.devShowReminder(getApplication()) }
+    fun devTestReminder() = viewModelScope.launch {
+        AppLog.a("开发者模拟 课前提醒通知")
+        StatusNotification.devShowReminder(getApplication())
+    }
 
     // ---- 以下为开发者调试入口：全部复用生产链路（不另写平行实现）----
 
     /** 刷新状态通知：与闹钟触发后同一条 [StatusNotification.update]。 */
-    fun devRefreshNotif() = viewModelScope.launch { StatusNotification.update(getApplication()) }
+    fun devRefreshNotif() = viewModelScope.launch {
+        AppLog.a("开发者 刷新状态通知")
+        StatusNotification.update(getApplication())
+    }
 
     /** 刷新小组件：与 scheduleNext 收尾同一条 [CourseWidgetProvider.updateAll]。 */
-    fun devRefreshWidget() = viewModelScope.launch { CourseWidgetProvider.updateAll(getApplication()) }
+    fun devRefreshWidget() = viewModelScope.launch {
+        AppLog.a("开发者 刷新小组件")
+        CourseWidgetProvider.updateAll(getApplication())
+    }
 
     /** 模拟划后台：与服务 onTaskRemoved 完全同一条 [MediaKeepalive.healAfterSwipe]；返回是否触发。 */
     fun devSimulateSwipe(onDone: (Boolean) -> Unit) = viewModelScope.launch {
+        AppLog.a("开发者 模拟划后台")
         onDone(MediaKeepalive.healAfterSwipe(getApplication()))
     }
 
     /** 孤儿自愈：音量归零残留 + DND 策略残留（scheduleNext 每次也跑，这里可单独触发）。 */
     fun devHealOrphans() = viewModelScope.launch {
+        AppLog.a("开发者 孤儿自愈")
         runCatching { SilentExecutor.healOrphanZeroedVolume(getApplication()) }
         runCatching { SilentExecutor.healOrphanDndPolicy(getApplication()) }
     }
@@ -838,6 +942,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             AppGraph.settings.setPeriodsFor(activeScheduleId.value, next)
             refresh()
             onResult(if (next.size > cur.size) "已增加到 ${next.size} 节" else "已减少到 ${next.size} 节")
+            if (next.size != cur.size) AppLog.a("节次调整 ${cur.size}节 → ${next.size}节")
         }
     }
 
@@ -884,6 +989,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val store = DndStateStore(app)
             val sessionActive = store.loadFilter() != null && !store.isSessionStale()
             val started = toggleShouldStart(sessionActive)
+            AppLog.a("首页按钮 手动免打扰=${if (started) "开启" else "关闭"}")
             AppLog.w(
                 "dndtimetable", "toggleDndNow: start=$started sessionActive=$sessionActive quiet=${phoneQuiet()} filter=${dnd.currentFilter()} ringer=${dnd.currentRingerMode()}"
             )
@@ -911,14 +1017,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun previewFileImport(context: Context, uri: Uri, onResult: (XlsxImporter.Result?, String?) -> Unit) {
         viewModelScope.launch {
+            AppLog.a("文件导入：选择文件解析预览")
             try {
                 val maxPeriod = PeriodTable.MAX_PERIODS   // 按上限解析；超出当前节次表的课在导入确认时自动扩容（importParsed）
                 // 文件完全没写周次时，按当前学期周数兜底，而不是只导入第 1 周
                 val weeks = AppGraph.db.semesterDao().byIdOnce(ScheduleHelper.ensureDefaultSchedule())?.totalWeeks ?: 20
                 // 解压 xlsx + DOM 解析是 I/O+CPU，放 IO 线程，导入预览不卡 UI
                 val parsed = withContext(Dispatchers.IO) { XlsxImporter.import(context, uri, maxPeriod, weeks) }
+                AppLog.a("文件解析结果 ${parsed.courses.size}门课 ${parsed.notes.size}条备注 警告=${parsed.warnings.joinToString("；")}")
                 onResult(parsed, null)
             } catch (e: Exception) {
+                AppLog.a("文件解析失败 ${e.message}")
                 onResult(null, e.message ?: "导入失败")
             }
         }
@@ -930,6 +1039,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun previewWebTables(json: String, onResult: (XlsxImporter.Result?, String?) -> Unit) {
         viewModelScope.launch {
+            AppLog.a("教务网页导入：解析表格")
             try {
                 val maxPeriod = PeriodTable.MAX_PERIODS   // 按上限解析；超出当前节次表的课在导入确认时自动扩容（importParsed）
                 val weeks = AppGraph.db.semesterDao().byIdOnce(ScheduleHelper.ensureDefaultSchedule())?.totalWeeks ?: 20
@@ -938,14 +1048,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val tables = WebTableParser.parse(json) ?: throw Exception("页面数据读取失败，请重试")
                     if (tables.isEmpty()) throw Exception("未找到表格：先登录并进入「个人课表」页，再点导入")
                     val r = WebTableParser.parseAll(tables, maxPeriod, weeks)
-                    AppLog.w(
-                        "dndtimetable",
-                        "webimport: ${tables.size} 张表 → ${r.courses.size} 门课；诊断=${r.warnings}"
-                    )
+                    AppLog.a("网页解析结果 ${tables.size}张表 → ${r.courses.size}门课；警告=${r.warnings}")
                     r
                 }
                 onResult(result, null)
             } catch (e: Exception) {
+                AppLog.a("网页解析失败 ${e.message}")
                 onResult(null, e.message ?: "解析失败")
             }
         }
@@ -958,6 +1066,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 自检/排障：立即结束当前静音会话并恢复（与下课还原同一路径）。 */
     fun endSessionNow() = viewModelScope.launch {
+        AppLog.a("手动结束静音会话")
         SilentExecutor.end(getApplication())
         _dndOn.value = phoneQuiet()
         StatusNotification.update(getApplication())
@@ -967,11 +1076,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 文件导入第二步：预览确认后写库（覆盖/新建由 UI 选定，见 importParsed）。 */
     fun commitFileImport(res: XlsxImporter.Result, name: String, intoNew: Boolean, onResult: (String?) -> Unit) {
         viewModelScope.launch {
+            AppLog.a("文件导入：确认写入 intoNew=$intoNew name=$name")
             val result = try {
                 withWarnings(importParsed(res.courses, res.notes, name, intoNew), res.warnings)
             } catch (e: Exception) {
                 e.message ?: "导入失败"
             }
+            AppLog.a("文件导入结果 $result")
             refresh()
             onResult(result)
         }
@@ -983,6 +1094,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun importFromText(text: String, name: String, intoNew: Boolean, onResult: (String?) -> Unit) {
         viewModelScope.launch {
+            AppLog.a("文字导入课表 intoNew=$intoNew name=$name")
             val result = try {
                 val res = TextImporter.parse(text, PeriodTable.MAX_PERIODS)
                 if (res.courses.isEmpty()) {
@@ -994,6 +1106,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 e.message ?: "导入失败"
             }
+            AppLog.a("文字导入结果 $result")
             refresh()
             onResult(result)
         }
@@ -1064,6 +1177,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         runCatching { ScheduleHelper.seedBuiltinHolidays(AppGraph.db.semesterDao().byIdOnce(sid)) }   // 导入课表时播种法定节假日（幂等，仅一次）
+        // 导入明细逐门落日志：「导入成功但课表显示不对」时，对着日志核对每门课的星期/节次/周次即可定位
+        AppLog.a("导入明细 目标课表=$sid「$displayName」 intoNew=$intoNew 共${courses.size}门 节次表=${curPeriods.size}节${if (expanded) "→${need}节" else ""}")
+        courses.forEach { c ->
+            AppLog.a(
+                "导入明细 ${c.name}｜周${ScheduleEngine.weekdayName(c.weekday)} 第${c.startPeriod}-${c.endPeriod}节 " +
+                    "第${c.startWeek}-${c.endWeek}周${weekTypeNames[c.weekType]}｜师=${c.teacher ?: "-"} 地=${c.location ?: "-"}｜启用=${c.enabled}"
+            )
+        }
+        notes.forEach { nm -> AppLog.a("导入明细 备注行(未启用) $nm") }
         return "导入成功：${courses.size} 门课" +
             (if (expanded) " · 节次表自动扩到 $need 节" else "") +
             if (notes.isEmpty()) "" else " · ${notes.size} 条备注"

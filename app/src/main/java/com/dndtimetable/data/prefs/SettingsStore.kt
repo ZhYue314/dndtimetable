@@ -1,12 +1,15 @@
 package com.dndtimetable.data.prefs
 
 import android.content.Context
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.dndtimetable.system.AppLog
+import com.dndtimetable.system.DndController
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -134,7 +137,63 @@ object PeriodTable {
 }
 
 class SettingsStore(private val context: Context) {
+    /**
+     * 设置写入的统一入口：DataStore 落盘后记一条操作日志（改了哪些项=什么值，过长截断），
+     * 导出日志即可看懂「用户改了什么设置」。所有 setter 都走这里，不再逐个埋点。
+     */
+    private suspend fun edit(block: (MutablePreferences) -> Unit) {
+        var changed = ""
+        context.dataStore.edit { p ->
+            val before = p.asMap().mapKeys { it.key.name }
+            block(p)
+            val after = p.asMap().mapKeys { it.key.name }
+            changed = (before.keys union after.keys).mapNotNull { n ->
+                if (before[n] == after[n]) null else "${labelOf(n)}=${after[n]}"
+            }.joinToString("；")
+        }
+        if (changed.isNotEmpty()) AppLog.a("设置变更 ${changed.take(300)}")
+    }
+
+    /** 设置键 → 中文名（日志可读）；未收录的原样输出。 */
+    private fun labelOf(key: String): String =
+        if (key.startsWith("periods_")) "节次表(课表${key.removePrefix("periods_")})" else SETTING_LABELS[key] ?: key
+
     companion object {
+        /** 设置键 → 中文名：让日志一眼看懂用户改了什么；新增键补一条，缺失原样输出。 */
+        private val SETTING_LABELS = mapOf(
+            "buffer_pre_sec" to "上课前缓冲秒",
+            "buffer_post_sec" to "下课后缓冲秒",
+            "after_vol_enable" to "课后恢复音量",
+            "after_vol_percent" to "课后音量百分比",
+            "dnd_silent" to "静音方式·铃声静音",
+            "dnd_media" to "静音方式·屏蔽媒体音",
+            "dnd_filter" to "静音方式·免打扰",
+            "weekend_dnd" to "周末也自动免打扰",
+            "status_notif" to "常驻状态通知",
+            "notify_reminder" to "上课前提醒",
+            "notify_small" to "小课间通知",
+            "notify_big" to "大课间通知",
+            "notify_inclass" to "上课中通知",
+            "periods" to "默认节次表",
+            "period_rule" to "节次规则(时长/小课间/大课间)",
+            "notice_lead_min" to "提醒提前分钟",
+            "scheduling_enabled" to "自动调度总开关",
+            "tpl_small_break" to "通知文案·小课间",
+            "tpl_big_break" to "通知文案·大课间",
+            "tpl_reminder" to "通知文案·课前提醒",
+            "tpl_in_class" to "通知文案·上课中",
+            "title_pre" to "通知标题·课前",
+            "title_break" to "通知标题·课间",
+            "title_in_class" to "通知标题·上课中",
+            "active_schedule_id" to "活动课表id",
+            "dev_enabled" to "开发者模式",
+            "dev_offset_min" to "模拟时间偏移(分钟)",
+            "guide_seen" to "新手引导已看",
+            "force_zero_volume" to "兼容模式·强制降音量",
+            "online_dnd_backfilled" to "网络课免打扰回填标记",
+            "jiaowu_url" to "教务网页地址"
+        )
+
         private val BUFFER_PRE_SEC = intPreferencesKey("buffer_pre_sec")
         private val BUFFER_POST_SEC = intPreferencesKey("buffer_post_sec")
         private val AFTER_VOL_ENABLE = booleanPreferencesKey("after_vol_enable")
@@ -221,14 +280,14 @@ class SettingsStore(private val context: Context) {
     /** 当前激活的课表 id。 */
     val activeScheduleId: Flow<Long> = context.dataStore.data.map { it[ACTIVE_SCHEDULE] ?: 1L }
     suspend fun getActiveScheduleId(): Long = activeScheduleId.first()
-    suspend fun setActiveScheduleId(v: Long) { context.dataStore.edit { it[ACTIVE_SCHEDULE] = v } }
+    suspend fun setActiveScheduleId(v: Long) { edit { it[ACTIVE_SCHEDULE] = v } }
 
     // 开发者模式
     val devEnabled: Flow<Boolean> = context.dataStore.data.map { it[DEV_ENABLED] ?: false }
     /** 模拟时间偏移（分钟，可负）。 */
     val devOffsetMin: Flow<Int> = context.dataStore.data.map { (it[DEV_OFFSET] ?: 0).coerceIn(-10080, 10080) }
-    suspend fun setDevEnabled(b: Boolean) { context.dataStore.edit { it[DEV_ENABLED] = b } }
-    suspend fun setDevOffsetMin(v: Int) { context.dataStore.edit { it[DEV_OFFSET] = v.coerceIn(-10080, 10080) } }
+    suspend fun setDevEnabled(b: Boolean) { edit { it[DEV_ENABLED] = b } }
+    suspend fun setDevOffsetMin(v: Int) { edit { it[DEV_OFFSET] = v.coerceIn(-10080, 10080) } }
     /**
      * 节次表按课表独立：`periods_<课表id>` 存覆盖值，没存过的课表回退到全局默认（老数据兼容）。
      * 全局默认只在备份恢复时写入；平时的读写都走 [periodsFor] / [setPeriodsFor]。
@@ -254,47 +313,55 @@ class SettingsStore(private val context: Context) {
         )
     }
 
-    suspend fun setBufferPre(v: Int) { context.dataStore.edit { it[BUFFER_PRE_SEC] = v.coerceIn(MIN_SEC, MAX_SEC) } }
-    suspend fun setBufferPost(v: Int) { context.dataStore.edit { it[BUFFER_POST_SEC] = v.coerceIn(MIN_SEC, MAX_SEC) } }
+    suspend fun setBufferPre(v: Int) { edit { it[BUFFER_PRE_SEC] = v.coerceIn(MIN_SEC, MAX_SEC) } }
+    suspend fun setBufferPost(v: Int) { edit { it[BUFFER_POST_SEC] = v.coerceIn(MIN_SEC, MAX_SEC) } }
     suspend fun setAfterClassVol(enabled: Boolean, percent: Int) {
-        context.dataStore.edit { it[AFTER_VOL_ENABLE] = enabled; it[AFTER_VOL_PERCENT] = percent.coerceIn(0, 100) }
+        edit { it[AFTER_VOL_ENABLE] = enabled; it[AFTER_VOL_PERCENT] = percent.coerceIn(0, 100) }
     }
     suspend fun setDndConfig(c: DndConfig) {
-        context.dataStore.edit { it[DND_SILENT] = c.silent; it[DND_MEDIA] = c.media; it[DND_FILTER] = c.filter }
+        edit { it[DND_SILENT] = c.silent; it[DND_MEDIA] = c.media; it[DND_FILTER] = c.filter }
     }
-    suspend fun setWeekendDnd(b: Boolean) { context.dataStore.edit { it[WEEKEND_DND] = b } }
-    suspend fun setStatusNotif(b: Boolean) { context.dataStore.edit { it[STATUS_NOTIF] = b } }
-    suspend fun setNotifyReminder(b: Boolean) { context.dataStore.edit { it[NOTIFY_REMINDER] = b } }
-    suspend fun setNotifySmallBreak(b: Boolean) { context.dataStore.edit { it[NOTIFY_SMALL] = b } }
-    suspend fun setNotifyBigBreak(b: Boolean) { context.dataStore.edit { it[NOTIFY_BIG] = b } }
-    suspend fun setNotifyInClass(b: Boolean) { context.dataStore.edit { it[NOTIFY_INCLASS] = b } }
-    suspend fun setNoticeLeadMin(v: Int) { context.dataStore.edit { it[NOTICE_LEAD] = v.coerceIn(0, 120) } }
-    suspend fun setSchedulingEnabled(b: Boolean) { context.dataStore.edit { it[SCHEDULING_ENABLED] = b } }
-    suspend fun setTplSmallBreak(v: String) { context.dataStore.edit { it[TPL_SMALL] = v } }
-    suspend fun setTplBigBreak(v: String) { context.dataStore.edit { it[TPL_BIG] = v } }
-    suspend fun setTplReminder(v: String) { context.dataStore.edit { it[TPL_REMINDER] = v } }
-    suspend fun setTplInClass(v: String) { context.dataStore.edit { it[TPL_IN_CLASS] = v } }
-    suspend fun setTitlePre(v: String) { context.dataStore.edit { it[TITLE_PRE] = v } }
-    suspend fun setTitleBreak(v: String) { context.dataStore.edit { it[TITLE_BREAK] = v } }
-    suspend fun setTitleInClass(v: String) { context.dataStore.edit { it[TITLE_IN_CLASS] = v } }
+    suspend fun setWeekendDnd(b: Boolean) { edit { it[WEEKEND_DND] = b } }
+    suspend fun setStatusNotif(b: Boolean) { edit { it[STATUS_NOTIF] = b } }
+    suspend fun setNotifyReminder(b: Boolean) { edit { it[NOTIFY_REMINDER] = b } }
+    suspend fun setNotifySmallBreak(b: Boolean) { edit { it[NOTIFY_SMALL] = b } }
+    suspend fun setNotifyBigBreak(b: Boolean) { edit { it[NOTIFY_BIG] = b } }
+    suspend fun setNotifyInClass(b: Boolean) { edit { it[NOTIFY_INCLASS] = b } }
+    suspend fun setNoticeLeadMin(v: Int) { edit { it[NOTICE_LEAD] = v.coerceIn(0, 120) } }
+    suspend fun setSchedulingEnabled(b: Boolean) { edit { it[SCHEDULING_ENABLED] = b } }
+
+    /**
+     * 总开关**有效值**：开关本身 && 已授通知使用权。
+     * 未授权 = 等效默认关闭（引擎不排闹钟/不改系统状态）；用户打开开关时 UI 先引导去授权，
+     * 授权回来（onResume → refresh）有效值自动变开——开关存储值默认 true，授权即生效。
+     */
+    suspend fun schedulingActive(): Boolean =
+        schedulingEnabled.first() && DndController(context).isAccessGranted()
+    suspend fun setTplSmallBreak(v: String) { edit { it[TPL_SMALL] = v } }
+    suspend fun setTplBigBreak(v: String) { edit { it[TPL_BIG] = v } }
+    suspend fun setTplReminder(v: String) { edit { it[TPL_REMINDER] = v } }
+    suspend fun setTplInClass(v: String) { edit { it[TPL_IN_CLASS] = v } }
+    suspend fun setTitlePre(v: String) { edit { it[TITLE_PRE] = v } }
+    suspend fun setTitleBreak(v: String) { edit { it[TITLE_BREAK] = v } }
+    suspend fun setTitleInClass(v: String) { edit { it[TITLE_IN_CLASS] = v } }
     suspend fun setPeriodsFor(scheduleId: Long, list: List<Period>) {
-        context.dataStore.edit { it[periodsKey(scheduleId)] = PeriodTable.encode(list) }
+        edit { it[periodsKey(scheduleId)] = PeriodTable.encode(list) }
     }
 
     /** 删除课表时清掉它的节次表覆盖（没覆盖过的课表本就没有该键）。 */
     suspend fun clearPeriodsFor(scheduleId: Long) {
-        context.dataStore.edit { it.remove(periodsKey(scheduleId)) }
+        edit { it.remove(periodsKey(scheduleId)) }
     }
 
     /** 全局默认节次表：仅供备份恢复写入（新老课表没有覆盖值时都读它）。 */
     suspend fun setDefaultPeriods(list: List<Period>) {
-        context.dataStore.edit { it[PERIODS] = PeriodTable.encode(list) }
+        edit { it[PERIODS] = PeriodTable.encode(list) }
     }
-    suspend fun setPeriodRule(durMin: Int, breakMin: Int, bigBreakMin: Int) { context.dataStore.edit { it[PERIOD_RULE] = "$durMin,$breakMin,$bigBreakMin" } }
+    suspend fun setPeriodRule(durMin: Int, breakMin: Int, bigBreakMin: Int) { edit { it[PERIOD_RULE] = "$durMin,$breakMin,$bigBreakMin" } }
 
     /** 逐节改写（读-改-写合并进同一次 edit：快速连点多行时不会互相覆盖丢写）；按课表独立。 */
     suspend fun updatePeriod(scheduleId: Long, index: Int, startMin: Int, endMin: Int, auto: Boolean) {
-        context.dataStore.edit { p ->
+        edit { p ->
             val key = periodsKey(scheduleId)
             val list = PeriodTable.decode(p[key] ?: p[PERIODS] ?: PeriodTable.encode(PeriodTable.DEFAULT)).toMutableList()
             if (index !in list.indices) return@edit
@@ -305,7 +372,7 @@ class SettingsStore(private val context: Context) {
 
     /** 改某节「开始」时间：结束=开始+durMin，其后所有节次平移相同差值（原子，同上）；按课表独立。 */
     suspend fun updatePeriodStart(scheduleId: Long, index: Int, h: Int, m: Int, durMin: Int) {
-        context.dataStore.edit { p ->
+        edit { p ->
             val key = periodsKey(scheduleId)
             val list = PeriodTable.decode(p[key] ?: p[PERIODS] ?: PeriodTable.encode(PeriodTable.DEFAULT)).toMutableList()
             val cur = list.getOrNull(index) ?: return@edit
@@ -322,7 +389,7 @@ class SettingsStore(private val context: Context) {
 
     /** 新手引导：是否已看过并点过「开始使用」。 */
     val guideSeen: Flow<Boolean> = context.dataStore.data.map { it[GUIDE_SEEN] ?: false }
-    suspend fun setGuideSeen(b: Boolean) { context.dataStore.edit { it[GUIDE_SEEN] = b } }
+    suspend fun setGuideSeen(b: Boolean) { edit { it[GUIDE_SEEN] = b } }
 
     /**
      * 兼容模式（开发者选项）：强制用「降媒体音量到 0」屏蔽，跳过静音标记。
@@ -330,18 +397,18 @@ class SettingsStore(private val context: Context) {
      * 开启时同样写归零守卫，保证课后还原。
      */
     val forceZeroVolume: Flow<Boolean> = context.dataStore.data.map { it[FORCE_ZERO_VOLUME] ?: false }
-    suspend fun setForceZeroVolume(b: Boolean) { context.dataStore.edit { it[FORCE_ZERO_VOLUME] = b } }
+    suspend fun setForceZeroVolume(b: Boolean) { edit { it[FORCE_ZERO_VOLUME] = b } }
 
     /**
      * 「网络课/MOOC 默认不自动免打扰」的一次性回填标记：
      * 老用户升级后只跑一次，之后用户自己改回来的设置不会被再次覆盖。
      */
     suspend fun onlineDndBackfilled(): Boolean = context.dataStore.data.first()[ONLINE_DND_BACKFILLED] ?: false
-    suspend fun setOnlineDndBackfilled(b: Boolean) { context.dataStore.edit { it[ONLINE_DND_BACKFILLED] = b } }
+    suspend fun setOnlineDndBackfilled(b: Boolean) { edit { it[ONLINE_DND_BACKFILLED] = b } }
 
     /** 教务网页导入：上次使用的网址（预填，免每次手输）。 */
     val jiaowuUrl: Flow<String> = context.dataStore.data.map { it[JIAOWU_URL] ?: "" }
-    suspend fun setJiaowuUrl(v: String) { context.dataStore.edit { it[JIAOWU_URL] = v.trim() } }
+    suspend fun setJiaowuUrl(v: String) { edit { it[JIAOWU_URL] = v.trim() } }
 
     suspend fun getDefaultPeriods(): List<Period> = defaultPeriods.first()
     suspend fun getPeriodsFor(scheduleId: Long): List<Period> = periodsFor(scheduleId).first()

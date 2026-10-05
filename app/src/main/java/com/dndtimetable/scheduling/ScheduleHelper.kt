@@ -88,8 +88,8 @@ object ScheduleHelper {
     }
 
     suspend fun scheduleNext(context: Context) {
-        // 总开关关闭：撤掉一切调度与通知
-        if (!AppGraph.settings.schedulingEnabled.first()) {
+        // 总开关关闭（或未授通知使用权 = 有效关闭）：撤掉一切调度与通知
+        if (!AppGraph.settings.schedulingActive()) {
             AlarmScheduler.cancel(context)
             StatusNotification.cancel(context)
             return

@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
 import com.dndtimetable.notify.StatusNotification
+import com.dndtimetable.system.AppLog
 import com.dndtimetable.ui.App
 import com.dndtimetable.ui.MainViewModel
 import com.dndtimetable.ui.theme.DndTimetableTheme
@@ -35,6 +36,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        AppLog.a("启动 App")
         StatusNotification.ensureChannel(this)
         requestNotificationPermission()
         handleShare(intent)
@@ -59,6 +61,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        AppLog.a("回到前台")
         vm.refresh()   // 切回前台时刷新顶部卡片/状态（用户在快速设置改了静音/免打扰）
         // 部分 ROM（如澎湃）授予权限是异步落库，返回瞬间仍读到旧值：稍后再查一次
         window.decorView.postDelayed({ vm.refresh() }, 1000)
@@ -67,6 +70,7 @@ class MainActivity : ComponentActivity() {
     /** 接收 ACTION_SEND：文件（xls/xlsx/csv）、文字（课表文字）、图片（引导走 AI）。 */
     private fun handleShare(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND) return
+        AppLog.a("收到外部分享 type=${intent.type ?: "?"}")
         val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
         when {
@@ -80,6 +84,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
+            AppLog.a("请求通知权限 POST_NOTIFICATIONS")
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }

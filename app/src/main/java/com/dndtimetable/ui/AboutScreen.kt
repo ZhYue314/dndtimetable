@@ -242,6 +242,7 @@ fun AboutScreen(vm: MainViewModel, onBack: () -> Unit, onPermissions: () -> Unit
                 })
                 HorizontalDivider(Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 AboutRow(Icons.Rounded.Share, "分享 App", onClick = {
+                    AppLog.a("关于页 分享 App")
                     val text = "推荐「免打扰课表」：上课自动静音/免打扰，按课表行事，下课自动恢复。"
                     // 文案先复制到剪贴板：微信/QQ 收文件不带文字，粘贴即可
                     runCatching {

@@ -307,6 +307,7 @@ fun WebImportScreen(vm: MainViewModel, onBack: () -> Unit) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 // 各校页面结构差异大：抓取结果可一键复制，缺课时粘给作者就能按真实结构适配
                 if (lastGrid.isNotBlank()) OutlinedButton({
+                    AppLog.a("教务网页导入 复制抓取结果")
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("dndtimetable webimport", lastGrid))
                     msg = "已复制页面表格文本，发给作者可定位缺课"

@@ -116,6 +116,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -195,6 +196,12 @@ val weekTypeNames = mapOf(WeekType.ALL to "每周", WeekType.ODD to "单周", We
 /** 与 domain.CourseColors 同款色板（Compose Color 视图）。 */
 val palette: List<Color> = com.dndtimetable.domain.CourseColors.palette.map { Color(it) }
 
+/** 页面日志名：课程编辑区分「新建/编辑(课名)」，其余用类名（导出日志还原路径用）。 */
+private fun screenName(s: Screen): String = when (s) {
+    is Screen.CourseEdit -> s.course?.let { "课程编辑(${it.name})" } ?: "课程编辑(新建)"
+    else -> s.javaClass.simpleName
+}
+
 /** 课程复制剪贴板（内存态，跨页面共享）。 */
 var clipboardCourse by mutableStateOf<Course?>(null)
 
@@ -222,6 +229,16 @@ fun App(
     var crashText by remember { mutableStateOf<String?>(null) }
     // 上次崩溃留的日志：启动弹一次，复制或关闭即删除
     LaunchedEffect(Unit) { crashText = CrashLog.read(appContext) }
+    // 操作日志：记录每次页面跳转（来源 → 目标），导出日志可完整还原浏览路径
+    LaunchedEffect(Unit) {
+        var prev: Screen? = null
+        snapshotFlow { screen }.collect { s ->
+            if (s != prev) {
+                AppLog.a("页面 ${prev?.let { screenName(it) } ?: "-"} → ${screenName(s)}")
+                prev = s
+            }
+        }
+    }
     // 首次启动（未看过引导）自动进入新手引导；已看过则保持当前页面
     LaunchedEffect(guideSeen) { if (!guideSeen) screen = Screen.Guide }
     // 过完引导 = 走到最后一页（第 4 页）：下次启动不再自动弹；中途返回/退出不标记（下次继续弹）。
@@ -313,7 +330,7 @@ fun App(
                 is Screen.Guide -> GuideScreen(
                     vm,
                     page = guidePage,
-                    onPageChange = { guidePage = it },
+                    onPageChange = { AppLog.a("引导 翻到第 ${it + 1} 页"); guidePage = it },
                     onDone = { screen = guideFrom },
                     // 引导完成标记统一在「走到最后一页」时写（见上方 LaunchedEffect(guidePage)）
                     onGotoCourses = { coursesFrom = Screen.Guide; screen = Screen.Courses },

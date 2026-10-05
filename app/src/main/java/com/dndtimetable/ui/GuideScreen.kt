@@ -190,14 +190,13 @@ fun GuideScreen(
     val home by vm.homeStatus.collectAsState()
     val courses by vm.courses.collectAsState()
     val context = LocalContext.current
-    // 三项可检测权限（页 1 的「下一步」据此 gating；后台保活等不可检测项只显示不拦）。
+    // 权限状态仅用于页面展示（非强制：授权与否都能继续，未授权时由设置页总开关在开启时再要求授权）。
     // 从系统设置返回时 MainActivity.onResume→vm.refresh() 会刷新 homeStatus 触发重组，状态自动更新。
     val exactNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val exactGranted = AlarmScheduler.canScheduleExact(context)
     val notifNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val notifGranted = !notifNeeded ||
         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    val permsOk = home.dndGranted && (!exactNeeded || exactGranted) && (!notifNeeded || notifGranted)
     val safePage = page.coerceIn(0, guideTitles.lastIndex)   // 页数变化（合并页）后不越界
     // 学期页的保存函数（页 2 注册，点「下一步」时自动保存，忘记按「保存学期」也不丢日期）
     val semesterSave = remember { mutableStateOf<(() -> Boolean)?>(null) }
@@ -236,7 +235,7 @@ fun GuideScreen(
                 }
             }
         }
-        // 底部操作：没有「跳过」——权限页必须三项可检测权限全授予才放行（「上一步」/系统返回不受限）；两键平分整行
+        // 底部操作：权限页不拦截（非强制授权，未授也可继续用）；两键平分整行
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (safePage > 0) OutlinedButton({ onPageChange(safePage - 1) }, Modifier.weight(1f)) { Text("上一步", maxLines = 1) }
             else Spacer(Modifier.weight(1f))
@@ -246,9 +245,8 @@ fun GuideScreen(
                         // 学期页：没点「保存学期」也在这里兜底保存（总周数非法时不放行）
                         if (safePage != 2 || semesterSave.value?.invoke() != false) onPageChange(safePage + 1)
                     },
-                    modifier = Modifier.weight(1f),
-                    enabled = safePage != 1 || permsOk
-                ) { Text(if (safePage == 1 && !permsOk) "完成必授权限后继续" else "下一步", maxLines = 1) }
+                    modifier = Modifier.weight(1f)
+                ) { Text("下一步", maxLines = 1) }
                 courses.isNotEmpty() -> Button({ onDone() }, Modifier.weight(1f)) { Text("开始使用", maxLines = 1) }
                 else -> Button({ onAddCourses() }, Modifier.weight(1f)) { Text("去添加课表", maxLines = 1) }
             }
@@ -281,7 +279,7 @@ fun GuideIntroPage() {
     }
 }
 
-/** 第二页：权限获取（三项可检测权限未授完时无法点「下一步」；全部权限在同一页，不再跳「权限管理」）。 */
+/** 第二页：权限获取（非强制：授权与否都能点「下一步」继续；全部权限在同一页，不再跳「权限管理」）。 */
 @Composable
 fun GuidePermissionPage(
     vm: MainViewModel,

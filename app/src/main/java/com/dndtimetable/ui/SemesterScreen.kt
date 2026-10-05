@@ -301,6 +301,7 @@ fun SemesterScreen(vm: MainViewModel, onBack: () -> Unit, onSpecialDates: () -> 
                 shareText?.let { share ->
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton({
+                            AppLog.a("复制课表分享文字")
                             val cm = context.getSystemService(ClipboardManager::class.java)
                             cm?.setPrimaryClip(ClipData.newPlainText("dndtimetable 课表文字", share))
                             android.widget.Toast.makeText(context, "课表文字已复制", android.widget.Toast.LENGTH_SHORT).show()

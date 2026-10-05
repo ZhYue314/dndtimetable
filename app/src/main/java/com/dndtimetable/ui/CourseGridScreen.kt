@@ -258,7 +258,7 @@ fun CourseGridScreen(
 
     // 设置页「我的课表 → 添加」跳过来：自动弹「添加内容」菜单（完整选项）
     LaunchedEffect(pendingAddMenu) {
-        if (pendingAddMenu) { showAddMenu = true; onAddMenuConsumed() }
+        if (pendingAddMenu) { AppLog.a("打开 添加内容菜单(入口引导)"); showAddMenu = true; onAddMenuConsumed() }
     }
 
     // 分享进入：文件 → 导入前设置；文字 → 文字导入；图片 → 引导走 AI
@@ -304,9 +304,13 @@ fun CourseGridScreen(
                 detectHorizontalDragGestures(
                     onDragStart = { accum = 0f },
                     onDragEnd = {
+                        val from = weekOffset
                         when {
                             accum < -100f -> weekOffset = clampWeek(weekOffset + 1)   // 左滑 → 下一周
                             accum > 100f -> weekOffset = clampWeek(weekOffset - 1)    // 右滑 → 上一周
+                        }
+                        if (weekOffset != from) {
+                            AppLog.a("课表滑动切换周 第${baseWeek + from}周 → 第${baseWeek + weekOffset}周")
                         }
                     }
                 ) { change, amount -> change.consume(); accum += amount }
@@ -325,7 +329,7 @@ fun CourseGridScreen(
                 )
             }
             Spacer(Modifier.width(8.dp))
-            IconButton(onClick = { showAddMenu = true }) { Icon(Icons.Rounded.Add, contentDescription = null) }
+            IconButton(onClick = { AppLog.a("打开 添加内容菜单"); showAddMenu = true }) { Icon(Icons.Rounded.Add, contentDescription = null) }
             IconButton(onClick = onSemesterSettings) { Icon(Icons.Rounded.Settings, contentDescription = null) }
         }
         importMsg?.let { Text(it, fontSize = 13.sp, color = if (it.startsWith("导入成功")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
@@ -411,16 +415,17 @@ fun CourseGridScreen(
     if (showAddMenu) {
         AddContentDialog(
             onDismiss = { showAddMenu = false },
-            onManual = { onAdd(null) },
-            onTextImport = { showImportText = true },
+            onManual = { AppLog.a("添加内容 → 手动添加课程"); onAdd(null) },
+            onTextImport = { AppLog.a("添加内容 → 文字导入课表"); showImportText = true },
             onExcelImport = {
+                AppLog.a("添加内容 → 文件导入课表")
                 importName = ""
                 importIntoNew = true   // 默认新建课表（避免误覆盖）
                 vm.nextDefaultScheduleName { importName = it }
                 showImport = true
             },
-            onWebImport = { onWebImport() },
-            onAiPrompt = { showAiPrompt = true }
+            onWebImport = { AppLog.a("添加内容 → 教务网页导入"); onWebImport() },
+            onAiPrompt = { AppLog.a("添加内容 → AI 生成课表"); showAiPrompt = true }
         )
     }
 
@@ -920,6 +925,7 @@ fun AiPromptDialog(
     val context = LocalContext.current
     var excel by remember { mutableStateOf(false) }   // false=文字版 true=Excel 版
     fun copy(label: String, text: String) {
+        AppLog.a("复制 AI 提示词 label=$label")
         val cm = context.getSystemService(ClipboardManager::class.java)
         cm?.setPrimaryClip(ClipData.newPlainText(label, text))
                 android.widget.Toast.makeText(context, "已复制", android.widget.Toast.LENGTH_SHORT).show()
@@ -928,6 +934,7 @@ fun AiPromptDialog(
         ActivityResultContracts.CreateDocument(TemplateExporter.MIME)
     ) { uri ->
         if (uri != null) {
+            AppLog.a("保存 AI 导入模板 .xlsx")
             runCatching { TemplateExporter.writeTo(context, uri) }
                 .onSuccess { android.widget.Toast.makeText(context, "模板已保存", android.widget.Toast.LENGTH_SHORT).show() }
                 .onFailure { android.widget.Toast.makeText(context, "保存失败：${it.message}", android.widget.Toast.LENGTH_SHORT).show() }

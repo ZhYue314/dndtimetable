@@ -325,6 +325,7 @@ fun DatePickerField(label: String, value: LocalDate?, onChange: (LocalDate) -> U
  * 老 ROM 无此页则回退到「通知使用权」应用列表（在其中找「免打扰课表」）。
  */
 fun openDndSettings(context: Context) {
+    AppLog.a("去授权: 通知使用权")
     val detail = Intent("android.settings.NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS")
         .setData(Uri.fromParts("package", context.packageName, null))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -339,6 +340,7 @@ fun openDndSettings(context: Context) {
 /** 精确闹钟：带 package 才直达本应用页（不带则各 ROM 显示应用列表，用户找不到入口）。Android 12+ 才有此页。 */
 fun requestExactAlarm(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    AppLog.a("去授权: 精确闹钟")
     runCatching {
         context.startActivity(
             Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
@@ -350,6 +352,7 @@ fun requestExactAlarm(context: Context) {
 
 /** 本应用通知设置页（顶部「允许通知」总开关）；无此页的旧 ROM 回退应用详情。 */
 fun openAppNotificationSettings(context: Context) {
+    AppLog.a("去授权: 通知权限")
     runCatching {
         context.startActivity(
             Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -372,6 +375,7 @@ fun openAppDetails(context: Context) {
 
 /** 弹出系统"添加到主屏幕"确认页（MIUI 为启动器自带确认页），把小组件固定到桌面。 */
 fun requestPinWidget(context: Context) {
+    AppLog.a("添加小组件到桌面")
     runCatching {
         val am = context.getSystemService(AppWidgetManager::class.java)
         val provider = ComponentName(context, CourseWidgetProvider::class.java)
@@ -394,6 +398,7 @@ fun requestPinWidget(context: Context) {
 
 /** 小米/澎湃的固定小组件依赖「桌面快捷方式」权限；直达安全中心的本应用权限页，其他 ROM 跳应用详情。 */
 fun openWidgetPermSettings(context: Context) {
+    AppLog.a("去授权: 桌面快捷方式")
     if (detectRomFamily() == RomFamily.HYPEROS) {
         val miui = Intent().setComponent(
             ComponentName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")

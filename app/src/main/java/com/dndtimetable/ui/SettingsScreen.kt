@@ -188,6 +188,7 @@ fun SettingsScreen(
     scrollState: ScrollState
 ) {
     val schedulingEnabled by vm.schedulingEnabled.collectAsState()
+    val home by vm.homeStatus.collectAsState()
     val periods by vm.periods.collectAsState()
     val rule by vm.periodRule.collectAsState()
     val semesterForPeriods by vm.semester.collectAsState()
@@ -201,9 +202,24 @@ fun SettingsScreen(
         Card(Modifier.fillMaxWidth()) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("免打扰总开关", fontWeight = FontWeight.SemiBold)
-                Text("关闭后，不再通知、改变系统状态", fontSize = 13.sp)
+                Text(
+                    if (home.dndGranted) "关闭后，不再通知、改变系统状态"
+                    else "未授通知使用权：打开时会先去授权，授予权限后自动开启",
+                    fontSize = 13.sp,
+                    color = if (home.dndGranted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
+                )
             }
-            Switch(checked = schedulingEnabled, onCheckedChange = { vm.setSchedulingEnabled(it) })
+            // 有效值 = 开关 && 已授权：未授权时显示为关（等效默认关闭），授权回来自动变开
+            Switch(
+                checked = schedulingEnabled && home.dndGranted,
+                onCheckedChange = { on ->
+                    vm.setSchedulingEnabled(on)
+                    if (on && !home.dndGranted) {
+                        AppLog.a("打开总开关：先去授通知使用权")
+                        openDndSettings(context)
+                    }
+                }
+            )
         } }
 
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

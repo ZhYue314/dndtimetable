@@ -228,10 +228,16 @@ fun DiagnoseScreen(vm: MainViewModel, onBack: () -> Unit) {
         )
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("调度状态", fontWeight = FontWeight.SemiBold)
+            // 有效值 = 开关 && 已授权（未授权等效关闭），并区分原因方便排障
+            val active = schedulingEnabled && home.dndGranted
             Text(
-                "总开关：${if (schedulingEnabled) "已开启" else "已关闭（不会自动静音）"}",
+                when {
+                    active -> "总开关：已开启"
+                    !schedulingEnabled -> "总开关：已关闭（不会自动静音）"
+                    else -> "总开关：未授通知使用权（等效关闭），去上面第 1 步授权"
+                },
                 fontSize = 13.sp,
-                color = if (schedulingEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
             )
             Text("下次事件：${home.nextText ?: "—"}", fontSize = 13.sp)
             val sem = semester
@@ -253,9 +259,9 @@ fun DiagnoseScreen(vm: MainViewModel, onBack: () -> Unit) {
         } }
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("调试日志", fontWeight = FontWeight.SemiBold)
-            Text("用于开发排障：开启后日志写入本机文件，导出发给作者即可定位问题。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("用户操作日志（进页面/点按钮/授权/改设置）始终记录；档位额外控制错误与调试日志。导出文件发给作者即可定位问题。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf(AppLog.Level.OFF to "关闭", AppLog.Level.ERR to "仅错误", AppLog.Level.ALL to "详细").forEachIndexed { i, (lv, label) ->
+                listOf(AppLog.Level.OFF to "仅操作日志", AppLog.Level.ERR to "仅错误", AppLog.Level.ALL to "详细").forEachIndexed { i, (lv, label) ->
                     SegmentedButton(
                         selected = logLevel == lv,
                         onClick = { logLevel = lv; AppLog.setLevel(context, lv) },

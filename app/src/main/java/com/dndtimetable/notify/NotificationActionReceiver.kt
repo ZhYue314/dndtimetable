@@ -28,17 +28,17 @@ class NotificationActionReceiver : BroadcastReceiver() {
             try {
                 when (action) {
                     ACTION_UNMUTE_MEDIA -> {
-                        AppLog.w("dndtimetable", "通知动作：收到「解除屏蔽媒体音」点击")
+                        AppLog.a("通知按钮 解除屏蔽媒体音")
                         SilentExecutor.unmuteMediaForSession(context)
                         StatusNotification.refreshMediaAction(context)
                     }
                     ACTION_MUTE_MEDIA -> {
-                        AppLog.w("dndtimetable", "通知动作：收到「屏蔽媒体音」点击")
+                        AppLog.a("通知按钮 屏蔽媒体音")
                         SilentExecutor.remuteMediaForSession(context)
                         StatusNotification.refreshMediaAction(context)
                     }
                     ACTION_REENABLE -> {
-                        AppLog.w("dndtimetable", "通知动作：收到「重新开启」点击")
+                        AppLog.a("通知按钮 重新开启静音")
                         DndStateStore(context).clearManualSuppress()
                         SilentExecutor.start(context)
                         StatusNotification.update(context)

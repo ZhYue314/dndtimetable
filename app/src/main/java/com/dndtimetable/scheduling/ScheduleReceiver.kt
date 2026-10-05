@@ -10,7 +10,6 @@ import com.dndtimetable.notify.StatusNotification
 import com.dndtimetable.system.SilentExecutor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class ScheduleReceiver : BroadcastReceiver() {
@@ -22,8 +21,8 @@ class ScheduleReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                if (!AppGraph.settings.schedulingEnabled.first()) {
-                    AppLog.d("dndtimetable", "调度已关闭，忽略")
+                if (!AppGraph.settings.schedulingActive()) {
+                    AppLog.d("dndtimetable", "调度已关闭（或未授权），忽略")
                     AlarmScheduler.cancel(context)
                     StatusNotification.cancel(context)
                     return@launch

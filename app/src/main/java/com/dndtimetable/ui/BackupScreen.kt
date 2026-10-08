@@ -208,7 +208,7 @@ fun BackupScreen(vm: MainViewModel, onBack: () -> Unit) {
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("备份包含", fontWeight = FontWeight.SemiBold)
             Text("全部课表、课程、特殊日期（放假/调休）、单课免打扰、节次时间表；保存在所选位置，不上传。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Button({ exportLauncher.launch("dndtimetable备份_${DevClock.today()}.json") }, Modifier.fillMaxWidth()) { Text("导出备份文件") }
+            Button({ exportLauncher.launch("dndtimetable备份_${DevClock.fileStamp()}.json") }, Modifier.fillMaxWidth()) { Text("导出备份文件") }
         } }
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("恢复", fontWeight = FontWeight.SemiBold)
@@ -230,7 +230,7 @@ fun BackupScreen(vm: MainViewModel, onBack: () -> Unit) {
                 }, Modifier.weight(1f)) { Text("导入系统日历") }
                 OutlinedButton({ vm.removeFromCalendar { msg = it } }, Modifier.weight(1f)) { Text("从日历移除") }
             }
-            OutlinedButton({ icsLauncher.launch("dndtimetable课表_${DevClock.today()}.ics") }, Modifier.fillMaxWidth()) { Text("导出 .ics 文件（给其他设备/同学）") }
+            OutlinedButton({ icsLauncher.launch("dndtimetable课表_${DevClock.fileStamp()}.ics") }, Modifier.fillMaxWidth()) { Text("导出 .ics 文件（给其他设备/同学）") }
         } }
         msg?.let { Text(it, fontSize = 13.sp, color = if (it.startsWith("已")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
     }

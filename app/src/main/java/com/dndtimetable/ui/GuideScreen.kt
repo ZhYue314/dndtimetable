@@ -185,16 +185,12 @@ fun GuideScreen(
     /** 第四页卡片点击：跳课表页并直接打开对应添加方式（manual/text/excel/web/ai）。 */
     onPickAction: (String) -> Unit = {}
 ) {
-    val home by vm.homeStatus.collectAsState()
+    val perm by vm.perm.collectAsState()
     val courses by vm.courses.collectAsState()
-    val context = LocalContext.current
-    // 权限状态仅用于页面展示（非强制：授权与否都能继续，未授权时由设置页总开关在开启时再要求授权）。
-    // 从系统设置返回时 MainActivity.onResume→vm.refresh() 会刷新 homeStatus 触发重组，状态自动更新。
+    // 权限状态仅用于页面展示（非强制：授权与否都能继续）。收集 vm.perm——refresh()（每次
+    // onResume/授权返回必走）统一重查后下发，从系统设置返回时状态必达，不再依赖组合内自查。
     val exactNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val exactGranted = AlarmScheduler.canScheduleExact(context)
     val notifNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-    val notifGranted = !notifNeeded ||
-        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     val safePage = page.coerceIn(0, guideTitles.lastIndex)   // 页数变化（合并页）后不越界
     // 学期页的保存函数（页 2 注册，点「下一步」时自动保存，忘记按「保存学期」也不丢日期）
     val semesterSave = remember { mutableStateOf<(() -> Boolean)?>(null) }
@@ -227,7 +223,7 @@ fun GuideScreen(
             ) { p ->
                 when (p) {
                     0 -> GuideIntroPage()
-                    1 -> GuidePermissionPage(vm, home.dndGranted, exactNeeded, exactGranted, notifNeeded, notifGranted)
+                    1 -> GuidePermissionPage(vm, perm.dnd, exactNeeded, perm.exact, notifNeeded, perm.notif)
                     2 -> GuideSemesterPage(vm, semesterSave)
                     else -> GuideCoursePage(courses.size, onGotoCourses, onPickAction)
                 }

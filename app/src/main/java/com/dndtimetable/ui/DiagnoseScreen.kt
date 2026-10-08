@@ -279,7 +279,7 @@ fun DiagnoseScreen(vm: MainViewModel, onBack: () -> Unit) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({
                     if (AppLog.sizeBytes() == 0L) logMsg = "暂无日志"
-                    else logLauncher.launch("dndtimetable日志_${DevClock.today()}.txt")
+                    else logLauncher.launch("dndtimetable日志_${DevClock.fileStamp()}.txt")
                 }, Modifier.weight(1f)) { Text("导出日志") }
                 OutlinedButton({
                     AppLog.clear(); logSize = 0; logMsg = "日志已清空"

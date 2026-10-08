@@ -3,6 +3,7 @@ package com.dndtimetable.system
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 /**
  * 开发者模式：全局时间源。offsetMs=0 时与真实时间一致；
@@ -18,4 +19,8 @@ object DevClock {
     fun nowMs(): Long = System.currentTimeMillis() + offsetMs
 
     fun today(zone: ZoneId = ZoneId.systemDefault()): LocalDate = now().atZone(zone).toLocalDate()
+
+    /** 导出文件名时间戳（精确到秒，同一秒多次导出不重名覆盖不了也读得懂）：20261009-001918。 */
+    fun fileStamp(zone: ZoneId = ZoneId.systemDefault()): String =
+        now().atZone(zone).format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
 }

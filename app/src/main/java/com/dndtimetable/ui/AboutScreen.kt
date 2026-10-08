@@ -212,15 +212,7 @@ fun AboutScreen(vm: MainViewModel, onBack: () -> Unit, onPermissions: () -> Unit
                     UpdatePhase.IDLE -> "检查"
                 }, onClick = {
                     when (up.phase) {
-                        UpdatePhase.READY -> vm.downloadUpdate { f ->
-                            if (f != null) runCatching {
-                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
-                                context.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(uri, "application/vnd.android.package-archive")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                })
-                            }
-                        }
+                        UpdatePhase.READY -> vm.downloadUpdate { f -> if (f != null) installApk(context, f) }
                         UpdatePhase.DOWNLOADING, UpdatePhase.CHECKING -> {}
                         else -> vm.checkUpdate()
                     }

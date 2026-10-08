@@ -102,8 +102,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val refreshTick = MutableStateFlow(0)
 
     init {
-        // 查更新单独起一个协程：不等课表迁移/节假日拉取，启动即并行发出（结果只进 updateState，静默）
-        viewModelScope.launch { runCatching { checkUpdate() } }
+        // 查更新降优先级：等启动关键期（首帧渲染/引导页落定）过后再查（3s + 网络耗时），
+        // 不与建库迁移、首帧抢网络和 CPU；检查本身静默，更新弹窗最早也要 3s 后才可能出
+        viewModelScope.launch {
+            delay(3_000)
+            runCatching { checkUpdate() }
+        }
         viewModelScope.launch {
             val sid = ScheduleHelper.ensureDefaultSchedule()   // 首次启动/迁移后保证有活动课表
             // 老用户升级：开学日期归一到周一（空课表）、补种内置节假日/调休日、网络课默认不静音（都幂等）
@@ -114,15 +118,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 应用更新检查状态（启动自动查一次；关于页「检查更新」行展示并触发下载安装）。 */
+    /** 应用更新检查状态（启动自动查一次；有新版本弹更新窗，关于页「检查更新」行展示并触发下载安装）。 */
     data class UpdateState(
         val phase: UpdatePhase = UpdatePhase.IDLE,
         val version: String? = null,
-        val apkUrl: String? = null
+        val apkUrl: String? = null,
+        /** GitHub Release 更新说明（弹窗"新版本特性/修复项"；拉取失败为 null）。 */
+        val notes: String? = null,
+        /** 当前已安装版本（弹窗展示"当前 → 最新"）。 */
+        val current: String? = null
     )
 
     private val _updateState = MutableStateFlow(UpdateState())
     val updateState: StateFlow<UpdateState> = _updateState
+
+    /**
+     * 三项权限的 UI 快照：refresh()（每次 onResume / 授权返回必走）统一重查后下发。
+     * 各权限页直接收集它，不再在组合里各自 checkSelfPermission——授权返回刷新有日志保证，状态必达。
+     */
+    data class PermUi(val dnd: Boolean = false, val exact: Boolean = false, val notif: Boolean = false)
+    private val _perm = MutableStateFlow(PermUi())
+    val perm: StateFlow<PermUi> = _perm
+
+    /** 更新弹窗点「关闭」记录的版本：该版本不再提示，更高版本出来后重新提示。 */
+    val updateDismissed: StateFlow<String> = AppGraph.settings.updateDismissed
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+    fun dismissUpdate(ver: String) {
+        AppLog.a("关闭更新弹窗 版本 $ver（不再提示）")
+        viewModelScope.launch { AppGraph.settings.setUpdateDismissed(ver) }
+    }
 
     fun checkUpdate() {
         if (_updateState.value.phase == UpdatePhase.CHECKING) return
@@ -136,8 +160,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _updateState.value = when {
                 latest == null -> UpdateState(UpdatePhase.FAILED)
                 UpdateChecker.isNewer(latest.version, current) ->
-                    UpdateState(UpdatePhase.READY, latest.version, latest.apkUrl)
-                else -> UpdateState(UpdatePhase.LATEST)
+                    UpdateState(
+                        UpdatePhase.READY, latest.version, latest.apkUrl,
+                        // 仅发现新版本才补拉一次 Release 说明（弹窗展示；失败不阻塞更新）
+                        notes = latest.notes ?: withContext(Dispatchers.IO) { UpdateChecker.fetchNotes() },
+                        current = current
+                    )
+                else -> UpdateState(UpdatePhase.LATEST, current = current)
             }
             AppLog.a("检查更新结果 ${_updateState.value.phase} ${_updateState.value.version ?: ""}")
         }
@@ -390,10 +419,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var permSnap: String? = null
     private fun logPermissionChanges() {
         val ctx = getApplication<Application>()
+        val dndOk = dnd.isAccessGranted()
+        val exactOk = AlarmScheduler.canScheduleExact(ctx)
         val notif = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
-        val s = "通知使用权=${dnd.isAccessGranted()} 精确闹钟=${AlarmScheduler.canScheduleExact(ctx)} 通知权限=$notif"
+        _perm.value = PermUi(dnd = dndOk, exact = exactOk, notif = notif)
+        val s = "通知使用权=$dndOk 精确闹钟=$exactOk 通知权限=$notif"
         if (s != permSnap) {
             permSnap = s
             AppLog.a("授权结果 $s")

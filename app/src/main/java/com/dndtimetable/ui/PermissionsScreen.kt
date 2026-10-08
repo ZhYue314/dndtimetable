@@ -177,17 +177,15 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun PermissionsScreen(vm: MainViewModel, onBack: () -> Unit) {
-    val home by vm.homeStatus.collectAsState()
+    val perm by vm.perm.collectAsState()
     val statusNotif by vm.statusNotif.collectAsState()
     val context = LocalContext.current
     val exactNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val exactGranted = AlarmScheduler.canScheduleExact(context)
     val notifNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-    val notifGranted = !notifNeeded ||
-        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    val coreDone = (if (home.dndGranted) 1 else 0) +
-        (if (!exactNeeded || exactGranted) 1 else 0) +
-        (if (!notifNeeded || notifGranted) 1 else 0)
+    // 权限状态收集 vm.perm：MainActivity.onResume → vm.refresh() 统一重查后下发，返回即刷新
+    val coreDone = (if (perm.dnd) 1 else 0) +
+        (if (!exactNeeded || perm.exact) 1 else 0) +
+        (if (!notifNeeded || perm.notif) 1 else 0)
     val coreTotal = 1 + (if (exactNeeded) 1 else 0) + (if (notifNeeded) 1 else 0)
     var step = 0
 
@@ -198,17 +196,17 @@ fun PermissionsScreen(vm: MainViewModel, onBack: () -> Unit) {
             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         PermissionStep(
-            index = ++step, title = "通知使用权", required = true, granted = home.dndGranted,
+            index = ++step, title = "通知使用权", required = true, granted = perm.dnd,
             desc = "自动免打扰/静音的核心权限。在打开的页面中找到「免打扰课表」，打开开关。",
             actionLabel = "去授权", onAction = { openDndSettings(context) }
         )
         if (exactNeeded) PermissionStep(
-            index = ++step, title = "精确闹钟", required = false, granted = exactGranted,
+            index = ++step, title = "精确闹钟", required = false, granted = perm.exact,
             desc = "上下课准点触发（未开启可能延迟数分钟）。打开页面里的「允许设置闹钟和提醒」开关。",
             actionLabel = "去开启", onAction = { requestExactAlarm(context) }
         )
         if (notifNeeded) PermissionStep(
-            index = ++step, title = "通知权限", required = false, granted = notifGranted,
+            index = ++step, title = "通知权限", required = false, granted = perm.notif,
             desc = "常驻状态通知与上课提醒。打开页面顶部的「允许通知」开关。",
             actionLabel = "去开启", onAction = { openAppNotificationSettings(context) }
         )

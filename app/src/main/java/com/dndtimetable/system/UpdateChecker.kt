@@ -16,9 +16,14 @@ object UpdateChecker {
     private const val API = "https://api.github.com/repos/ZhYue314/dndtimetable/releases/latest"
     private const val LATEST_APK = "https://github.com/ZhYue314/dndtimetable/releases/latest/download/app-release.apk"
 
-    data class Latest(val version: String, val apkUrl: String)
+    data class Latest(val version: String, val apkUrl: String, val notes: String? = null)
 
     fun fetchLatest(): Latest? = fromRedirect() ?: fromApi()
+
+    /** Release 更新说明（更新弹窗展示用）：直链源拿不到 body，仅发现新版本时调一次（best-effort）。 */
+    fun fetchNotes(): String? = runCatching {
+        HolidayFetcher.fetch(API)?.let { JSONObject(it).optString("body").takeIf(String::isNotBlank) }
+    }.getOrNull()
 
     /** 源 1：latest APK 直链不跟随重定向，取 302 的 Location（…/releases/download/<tag>/app-release.apk）。 */
     private fun fromRedirect(): Latest? = runCatching {
@@ -54,7 +59,8 @@ object UpdateChecker {
             val apk = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
                 .firstOrNull { it.optString("name").endsWith(".apk") }
                 ?.optString("browser_download_url")
-            if (ver.isEmpty() || apk.isNullOrEmpty()) null else Latest(ver, apk)
+            val notes = o.optString("body").takeIf { it.isNotBlank() }
+            if (ver.isEmpty() || apk.isNullOrEmpty()) null else Latest(ver, apk, notes)
         }.getOrNull()
     }
 

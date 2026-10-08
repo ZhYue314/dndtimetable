@@ -111,6 +111,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -203,6 +204,17 @@ private fun screenName(s: Screen): String = when (s) {
 /** 课程复制剪贴板（内存态，跨页面共享）。 */
 var clipboardCourse by mutableStateOf<Course?>(null)
 
+/** 拉起系统安装器安装已下载的 APK（更新弹窗与关于页「检查更新」共用）。 */
+fun installApk(context: Context, f: File) {
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+        context.startActivity(Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        })
+    }
+}
+
 @Composable
 fun App(
     activity: MainActivity,
@@ -222,7 +234,8 @@ fun App(
     var pendingAddMenu by remember { mutableStateOf(false) }
     // 使用帮助第四页点卡片：跳到课表页并直接打开对应添加方式（manual/text/excel/web/ai）
     var pendingAddAction by remember { mutableStateOf<String?>(null) }
-    var guidePage by remember { mutableStateOf(0) }   // 引导页当前步骤：去课表添加后返回时停在原步骤
+    // 引导页当前步骤：rememberSaveable——去系统设置授权被杀进程后返回，仍回到离开时那一页
+    var guidePage by rememberSaveable { mutableStateOf(0) }
     val settingsScroll = rememberScrollState()   // 设置页滚动位置：跨二级页返回时保持
     val guideSeen by vm.guideSeen.collectAsState()
     val appContext = LocalContext.current
@@ -360,6 +373,41 @@ fun App(
                 )
             }
         }
+    }
+
+    // 更新弹窗：发现新版本即弹（含引导第一页）。规则——「关闭」记版本号，该版本不再提示、
+    // 更高版本出来后重新提示；但没看完引导（guideSeen=false）时关闭仅本次会话隐藏，下次启动照弹。
+    val up by vm.updateState.collectAsState()
+    val updDismissed by vm.updateDismissed.collectAsState()
+    var updHidden by remember { mutableStateOf(false) }   // 本会话内弹窗被关闭/点了更新
+    val updVer = up.version
+    if (up.phase == UpdatePhase.READY && updVer != null && !updHidden &&
+        (!guideSeen || updDismissed != updVer)
+    ) {
+        AlertDialog(
+            onDismissRequest = { updHidden = true; vm.dismissUpdate(updVer) },
+            title = { Text("发现新版本 v$updVer") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "当前版本 v${up.current ?: "?"} → 最新版本 v$updVer",
+                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold
+                    )
+                    HorizontalDivider()
+                    Text(up.notes ?: "（本次更新暂无更新说明）", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton({
+                    updHidden = true
+                    AppLog.a("更新弹窗 点击更新 v$updVer")
+                    vm.downloadUpdate { f -> if (f != null) installApk(appContext, f) }
+                }) { Text("更新") }
+            },
+            dismissButton = {
+                TextButton({ updHidden = true; vm.dismissUpdate(updVer) }) { Text("关闭") }
+            }
+        )
     }
 
     crashText?.let { text ->

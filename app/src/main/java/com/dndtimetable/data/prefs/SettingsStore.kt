@@ -239,7 +239,8 @@ class SettingsStore(private val context: Context) {
             "guide_seen" to "新手引导已看",
             "force_zero_volume" to "兼容模式·强制降音量",
             "online_dnd_backfilled" to "网络课免打扰回填标记",
-            "jiaowu_url" to "教务网页地址"
+            "jiaowu_url" to "教务网页地址",
+            "update_dismissed" to "已忽略的更新版本"
         )
 
         private val BUFFER_PRE_SEC = intPreferencesKey("buffer_pre_sec")
@@ -273,6 +274,7 @@ class SettingsStore(private val context: Context) {
         private val FORCE_ZERO_VOLUME = booleanPreferencesKey("force_zero_volume")
         private val ONLINE_DND_BACKFILLED = booleanPreferencesKey("online_dnd_backfilled")
         private val JIAOWU_URL = stringPreferencesKey("jiaowu_url")
+        private val UPDATE_DISMISSED = stringPreferencesKey("update_dismissed")
         const val DEFAULT_NOTICE_LEAD_MIN = 20
         const val DEFAULT_TPL_SMALL = "非静音，开始时间{时间}"
         const val DEFAULT_TPL_BIG = "{课程}，{教室}，{时间}"
@@ -457,6 +459,10 @@ class SettingsStore(private val context: Context) {
     /** 教务网页导入：上次使用的网址（预填，免每次手输）。 */
     val jiaowuUrl: Flow<String> = context.dataStore.data.map { it[JIAOWU_URL] ?: "" }
     suspend fun setJiaowuUrl(v: String) { edit { it[JIAOWU_URL] = v.trim() } }
+
+    /** 更新弹窗点过「关闭」的版本号：该版本不再提示；更高版本发布后重新提示（空串=没有忽略过）。 */
+    val updateDismissed: Flow<String> = context.dataStore.data.map { it[UPDATE_DISMISSED] ?: "" }
+    suspend fun setUpdateDismissed(v: String) { edit { it[UPDATE_DISMISSED] = v } }
 
     suspend fun getDefaultPeriods(): List<Period> = defaultPeriods.first()
     suspend fun getPeriodsFor(scheduleId: Long): List<Period> = periodsFor(scheduleId).first()

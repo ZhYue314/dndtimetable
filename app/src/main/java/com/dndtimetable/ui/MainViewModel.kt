@@ -102,6 +102,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val refreshTick = MutableStateFlow(0)
 
     init {
+        // 查更新单独起一个协程：不等课表迁移/节假日拉取，启动即并行发出（结果只进 updateState，静默）
+        viewModelScope.launch { runCatching { checkUpdate() } }
         viewModelScope.launch {
             val sid = ScheduleHelper.ensureDefaultSchedule()   // 首次启动/迁移后保证有活动课表
             // 老用户升级：开学日期归一到周一（空课表）、补种内置节假日/调休日、网络课默认不静音（都幂等）
@@ -109,7 +111,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { ScheduleHelper.seedBuiltinHolidays(AppGraph.db.semesterDao().byIdOnce(sid)) }
             runCatching { backfillOnlineCourseDnd(sid) }
             runCatching { refreshHolidayTable() }   // 自托管节假日表：静默拉取，失败回退内置表
-            runCatching { checkUpdate() }           // 启动静默检查新版本（GitHub Releases）
         }
     }
 

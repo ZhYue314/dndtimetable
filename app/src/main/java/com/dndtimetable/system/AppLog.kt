@@ -1,6 +1,7 @@
 package com.dndtimetable.system
 
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import java.io.File
 import java.text.SimpleDateFormat
@@ -35,12 +36,18 @@ object AppLog {
     private const val MAX_MSG = 600
     private var file: File? = null
     private var old: File? = null
+    private var header = ""
     private val io = Executors.newSingleThreadExecutor()
 
     /** Application.onCreate 最先调用；此前的日志只进 logcat。 */
     fun init(context: Context) {
         file = File(context.filesDir, "applog.txt")
         old = File(context.filesDir, "applog.old.txt")
+        // 导出文件头：机型/系统版本/App 版本/ROM 族——单独发一份日志也能定位机型适配问题
+        header = runCatching {
+            val ver = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
+            "设备: ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) | ROM: ${detectRomFamily().label} | 应用: $ver\n\n"
+        }.getOrDefault("")
         val prefs = context.getSharedPreferences("applog", Context.MODE_PRIVATE)
         // 档位从未设置过 → 默认「详细」（操作/错误/调试全记）；用户在诊断页开关后以保存值为准。
         // 不做定时清理：文件有 512KB×2 滚动上限（写满自动滚出最旧内容），不会无限变大；
@@ -99,10 +106,11 @@ object AppLog {
         }
     }
 
-    /** 导出内容（old + 当前）；无日志返回空串。 */
+    /** 导出内容（机型头 + old + 当前）；无日志返回空串。 */
     fun exportText(): String = runCatching {
-        listOfNotNull(old?.takeIf { it.exists() }, file?.takeIf { it.exists() })
+        val body = listOfNotNull(old?.takeIf { it.exists() }, file?.takeIf { it.exists() })
             .joinToString("") { it.readText() }
+        if (body.isEmpty()) "" else header + body
     }.getOrDefault("")
 
     fun sizeBytes(): Long = runCatching {

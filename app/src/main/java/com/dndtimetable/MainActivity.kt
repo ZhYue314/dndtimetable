@@ -1,15 +1,11 @@
 package com.dndtimetable
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,15 +26,11 @@ class MainActivity : ComponentActivity() {
     private var sharedText by mutableStateOf<String?>(null)
     private var sharedImage by mutableStateOf(false)
 
-    private val notificationPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* 结果忽略，功能可回退 */ }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         AppLog.a("启动 App")
         StatusNotification.ensureChannel(this)
-        requestNotificationPermission()
         handleShare(intent)
         setContent {
             DndTimetableTheme {
@@ -77,15 +69,6 @@ class MainActivity : ComponentActivity() {
             uri != null -> sharedFile = uri
             !text.isNullOrBlank() -> sharedText = text
             intent.type.orEmpty().startsWith("image/") -> sharedImage = true
-        }
-    }
-
-    private fun requestNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            AppLog.a("请求通知权限 POST_NOTIFICATIONS")
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 }

@@ -145,6 +145,7 @@ import com.dndtimetable.data.prefs.PeriodTable
 import com.dndtimetable.data.prefs.DndConfig
 import com.dndtimetable.data.prefs.DndConfigCode
 import com.dndtimetable.data.prefs.SettingsStore
+import com.dndtimetable.di.AppGraph
 import com.dndtimetable.domain.ScheduleEngine
 import com.dndtimetable.domain.courseTimeText
 import com.dndtimetable.importx.ImportPrompts
@@ -167,6 +168,7 @@ import java.time.ZoneId
 import java.time.format.TextStyle
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -239,6 +241,23 @@ fun App(
     }
     // 首次启动（未看过引导）自动进入新手引导；已看过则保持当前页面
     LaunchedEffect(guideSeen) { if (!guideSeen) screen = Screen.Guide }
+    // 通知权限弹窗时机：看过引导的老用户进入即弹（保持原「启动即弹」行为）；首次进引导不弹，
+    // 翻到第 2 页「授予权限」时再弹。guideSeen 的 stateIn 初始占位是 true（防老用户闪引导），
+    // 真值要读 DataStore；notifAsked 保证会话内只弹一次。
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { /* 结果忽略，功能可回退 */ }
+    var notifAsked by remember { mutableStateOf(false) }
+    fun askNotifPermission() {
+        if (notifAsked) return
+        notifAsked = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            appContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            AppLog.a("请求通知权限 POST_NOTIFICATIONS")
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    LaunchedEffect(Unit) { if (AppGraph.settings.guideSeen.first()) askNotifPermission() }
+    LaunchedEffect(guidePage) { if (guidePage == 1) askNotifPermission() }
     // 过完引导 = 走到最后一页（第 4 页）：下次启动不再自动弹；中途返回/退出不标记（下次继续弹）。
     // 手动从设置进「使用帮助」也走同一标记，但它本来就是已完成引导才会到达的入口，无副作用。
     LaunchedEffect(guidePage) { if (guidePage == guideTitles.lastIndex) vm.setGuideSeen(true) }

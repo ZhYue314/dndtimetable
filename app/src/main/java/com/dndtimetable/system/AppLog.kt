@@ -10,20 +10,19 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * 可导出的调试日志：logcat 照常输出；开关「详细」（运行自检页）控制 D/W/E 落盘，
- * 用户导出文件发给开发者即可定位问题。单线程异步写，写失败静默（日志不能反过来拖垮应用）。
- * 另有操作日志 [a]：**无条件落盘**（与开关无关）——「用户做了什么」
- * （进页面/点按钮/授权/改设置）是排障第一现场，任何时候都要留痕。
+ * 可导出的调试日志：logcat 照常输出；档位开关（运行自检页「调试日志」）控制落盘——
+ * 「开启」=详细全记（D/W/E + 操作日志），「关闭」= 一行都不落盘。用户导出文件发给开发者即可定位问题。
+ * 单线程异步写，写失败静默（日志不能反过来拖垮应用）。
  * ponytail: 单文件 512KB 滚动一次（old），导出 = old + 当前；再讲究就上日志库。
  */
 object AppLog {
 
     enum class Level {
-        /** 不落盘（logcat 不受影响；操作日志 [a] 仍落盘）。 */
+        /** 完全关闭：任何日志（含操作日志）都不落盘（logcat 不受影响）。 */
         OFF,
         /** 只落 E。 */
         ERR,
-        /** D/W/E 全落。 */
+        /** D/W/E + 操作日志全落。 */
         ALL
     }
 
@@ -81,8 +80,8 @@ object AppLog {
     }
 
     /**
-     * 用户操作日志（进页面 / 点按钮 / 授权 / 改设置……）：始终落盘，不受档位影响。
-     * 导出日志即可还原「用户做了什么」；tag 固定 [ACTION_TAG] 便于 grep。
+     * 用户操作日志（进页面 / 点按钮 / 授权 / 改设置……）：档位「开启」时落盘，「关闭」时不落盘。
+     * tag 固定 [ACTION_TAG] 便于 grep。
      */
     fun a(msg: String) {
         Log.i(ACTION_TAG, msg)
@@ -91,11 +90,8 @@ object AppLog {
 
     private fun rec(lv: Char, tag: String, msg: String, force: Boolean = false) {
         val f = file ?: return
-        val need = when (level) {
-            Level.OFF -> false
-            Level.ERR -> lv == 'E'
-            Level.ALL -> true
-        }
+        if (level == Level.OFF) return   // 关闭 = 一行都不落盘（含操作日志）
+        val need = level == Level.ALL || lv == 'E'
         if (!force && !need) return
         io.execute {
             runCatching {

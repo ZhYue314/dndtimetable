@@ -259,7 +259,6 @@ fun DiagnoseScreen(vm: MainViewModel, onBack: () -> Unit) {
         } }
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("调试日志", fontWeight = FontWeight.SemiBold)
-            Text("操作日志（进页面/点按钮/授权/改设置）始终记录；「开启」（默认）额外记录错误与调试日志，「关闭」只留操作日志。导出文件发给作者即可定位问题。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 listOf(false to "关闭", true to "开启").forEachIndexed { i, (on, label) ->
                     SegmentedButton(

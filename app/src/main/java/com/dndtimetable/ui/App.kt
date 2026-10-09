@@ -376,21 +376,18 @@ fun App(
     }
 
     // 更新弹窗：正式/测试两源合并出 0~2 个候选（按版本降序），两个时单选切换、按钮跟随选中项。
-    // 「关闭」把本次展示的版本记入屏蔽集合，该版本不再提示、更新版本出现后重弹；
-    // 没看完引导（guideSeen=false）时屏蔽仅本会话生效，下次启动照弹（与引导同一套"没看完再进"逻辑）。
+    // 关闭语义：「关闭」/点外面 = 仅本次（不屏蔽，下次检查/启动照弹）；「跳过此版本」才写屏蔽集合。
+    // updHidden 按 checkSeq 记忆：每次 checkUpdate 递增 → 手动点「检查更新」弹窗重新出现。
+    // 没看完引导（guideSeen=false）时屏蔽记录不生效，每次启动照弹（与引导同一套"没看完再进"逻辑）。
     val up by vm.updateState.collectAsState()
     val updDismissed by vm.updateDismissed.collectAsState()
-    var updHidden by remember { mutableStateOf(false) }
+    var updHidden by remember(up.checkSeq) { mutableStateOf(false) }
     val shownOptions = if (!guideSeen) up.options else up.options.filterNot { it.version in updDismissed }
     var updSelected by remember { mutableStateOf<String?>(null) }
     val selectedOpt = shownOptions.find { it.version == updSelected } ?: shownOptions.firstOrNull()
     if (up.phase == UpdatePhase.READY && !updHidden && selectedOpt != null) {
-        fun dismissUpdateDialog() {
-            updHidden = true
-            vm.dismissUpdate(shownOptions.map { it.version })
-        }
         AlertDialog(
-            onDismissRequest = { dismissUpdateDialog() },
+            onDismissRequest = { updHidden = true },   // 点外面/返回 = 仅本次关闭，不屏蔽
             title = { Text("发现新版本") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -426,7 +423,17 @@ fun App(
                     vm.downloadUpdate(selectedOpt) { f -> if (f != null) installApk(appContext, f) }
                 }) { Text("更新 v${selectedOpt.version}") }
             },
-            dismissButton = { TextButton({ dismissUpdateDialog() }) { Text("关闭") } }
+            dismissButton = {
+                Row {
+                    // 跳过 = 屏蔽本次展示的版本（更新版本出现后重新提示）
+                    TextButton({
+                        updHidden = true
+                        vm.dismissUpdate(shownOptions.map { it.version })
+                    }) { Text("跳过此版本") }
+                    // 关闭 = 仅本次
+                    TextButton({ updHidden = true }) { Text("关闭") }
+                }
+            }
         )
     }
 

@@ -203,22 +203,26 @@ fun AboutScreen(vm: MainViewModel, onBack: () -> Unit, onPermissions: () -> Unit
         Card(Modifier.fillMaxWidth()) {
             Column {
                 val up by vm.updateState.collectAsState()
-                AboutRow(Icons.Rounded.SystemUpdate, "检查更新", trailing = when (up.phase) {
-                    UpdatePhase.CHECKING -> "检查中…"
-                    UpdatePhase.READY ->
-                        if (up.options.size > 1) "发现 ${up.options.size} 个版本"
-                        else "发现 v${up.options.firstOrNull()?.version ?: ""}"
-                    UpdatePhase.DOWNLOADING -> "下载中…"
-                    UpdatePhase.LATEST -> "已是最新"
-                    UpdatePhase.FAILED -> "暂无更新"
-                    UpdatePhase.IDLE -> "检查"
+                val updDismissed by vm.updateDismissed.collectAsState()
+                // 屏蔽集合只挡「跳过此版本」写入的记录；「关闭」仅本次不落集合，手动检查仍能发现
+                val updVisible = up.options.filterNot { it.version in updDismissed }
+                AboutRow(Icons.Rounded.SystemUpdate, "检查更新", trailing = when {
+                    up.phase == UpdatePhase.CHECKING -> "检查中…"
+                    // 候选全被跳过 → 视为无更新
+                    up.phase == UpdatePhase.READY && updVisible.isEmpty() -> "已是最新"
+                    up.phase == UpdatePhase.READY && updVisible.size > 1 -> "发现 ${updVisible.size} 个版本"
+                    up.phase == UpdatePhase.READY -> "发现 v${updVisible.first().version}"
+                    up.phase == UpdatePhase.DOWNLOADING -> "下载中…"
+                    up.phase == UpdatePhase.LATEST -> "已是最新"
+                    up.phase == UpdatePhase.FAILED -> "暂无更新"
+                    else -> "检查"
                 }, onClick = {
-                    when (up.phase) {
+                    val best = updVisible.firstOrNull()
+                    when {
                         // 手动点击下载最高候选（多版本选择走更新弹窗）
-                        UpdatePhase.READY -> up.options.firstOrNull()?.let { opt ->
-                            vm.downloadUpdate(opt) { f -> if (f != null) installApk(context, f) }
-                        }
-                        UpdatePhase.DOWNLOADING, UpdatePhase.CHECKING -> {}
+                        up.phase == UpdatePhase.READY && best != null ->
+                            vm.downloadUpdate(best) { f -> if (f != null) installApk(context, f) }
+                        up.phase == UpdatePhase.DOWNLOADING || up.phase == UpdatePhase.CHECKING -> {}
                         else -> vm.checkUpdate()
                     }
                 })

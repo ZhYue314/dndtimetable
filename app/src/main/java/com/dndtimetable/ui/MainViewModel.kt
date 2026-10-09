@@ -134,7 +134,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val phase: UpdatePhase = UpdatePhase.IDLE,
         /** 当前已安装版本（弹窗展示"当前版本"）。 */
         val current: String? = null,
-        val options: List<UpdateOption> = emptyList()
+        val options: List<UpdateOption> = emptyList(),
+        /** 检查序号：每次 checkUpdate 递增。弹窗按它重置"本次已关闭"——手动点检查更新能重新弹。 */
+        val checkSeq: Int = 0
     )
 
     private val _updateState = MutableStateFlow(UpdateState())
@@ -168,13 +170,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun checkUpdate() {
         if (_updateState.value.phase == UpdatePhase.CHECKING) return
-        _updateState.value = UpdateState(UpdatePhase.CHECKING, _updateState.value.current)
+        val seq = _updateState.value.checkSeq + 1
+        _updateState.value = UpdateState(UpdatePhase.CHECKING, _updateState.value.current, checkSeq = seq)
         AppLog.a("检查更新")
         viewModelScope.launch {
             val app = getApplication<Application>()
             val current = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }
                 .getOrNull() ?: "?"
-            val beta = betaOptIn.value
+            // 必须直读 DataStore：betaOptIn 是 stateIn 占位初值 false，没人订阅过时 .value 不可信
+            val beta = runCatching { AppGraph.settings.betaOptIn.first() }.getOrDefault(false)
             // 双源对两个仓库都生效；测试仓库网络失败/不存在 → null，静默只按正式仓库出候选
             val official = withContext(Dispatchers.IO) { UpdateChecker.fetchLatest() }
             val test = if (beta) withContext(Dispatchers.IO) { UpdateChecker.fetchLatest(UpdateChecker.TEST_REPO) } else null
@@ -189,9 +193,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             _updateState.value = when {
-                official == null && test == null -> UpdateState(UpdatePhase.FAILED, current)
-                opts.isEmpty() -> UpdateState(UpdatePhase.LATEST, current)
-                else -> UpdateState(UpdatePhase.READY, current, opts)
+                official == null && test == null -> UpdateState(UpdatePhase.FAILED, current, checkSeq = seq)
+                opts.isEmpty() -> UpdateState(UpdatePhase.LATEST, current, checkSeq = seq)
+                else -> UpdateState(UpdatePhase.READY, current, opts, seq)
             }
             AppLog.a(
                 "检查更新结果 ${_updateState.value.phase} 当前=$current 测试通道=$beta " +

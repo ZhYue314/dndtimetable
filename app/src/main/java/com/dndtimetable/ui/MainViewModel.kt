@@ -234,10 +234,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val specials: StateFlow<List<SpecialDate>> = activeScheduleId
         .flatMapLatest { AppGraph.db.specialDateDao().all(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), boot?.specials ?: emptyList())
-    /** 单节课免打扰规则（本学期/本周/本节课三级）；随活动课表切换。 */
+    /** 单节课免打扰规则（本学期/本周/本节课三级）；随活动课表切换。初值用快照：课表页「不静音」角标首帧即出。
+     *  Eagerly：VM 创建即查 Room（十几 ms），把可能过期的快照值刷成最新——人从首页点到课表页之前就绪。 */
     val dndRules: StateFlow<List<CourseDndRule>> = activeScheduleId
         .flatMapLatest { AppGraph.db.courseDndRuleDao().all(it) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, boot?.dndRules ?: emptyList())
     val bufferPre: StateFlow<Int> = AppGraph.settings.bufferPre
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     val bufferPost: StateFlow<Int> = AppGraph.settings.bufferPost
@@ -248,9 +249,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 50)
     val dndConfig: StateFlow<DndConfig> = AppGraph.settings.dndConfig
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DndConfig())
-    /** 周末是否也自动免打扰（默认关；补课/调休日照常）。 */
+    /** 周末是否也自动免打扰（默认关；补课/调休日照常）。初值用快照，避免首帧与设置不一致。 */
     val weekendDnd: StateFlow<Boolean> = AppGraph.settings.weekendDnd
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), boot?.weekendDnd ?: false)
     val statusNotif: StateFlow<Boolean> = AppGraph.settings.statusNotif
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
     val notifyReminder: StateFlow<Boolean> = AppGraph.settings.notifyReminder
@@ -369,7 +370,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             courses = snap.c,
                             semester = snap.s,
                             periods = periods,
-                            specials = snap.sp
+                            specials = snap.sp,
+                            dndRules = snap.rules,
+                            weekendDnd = weekendDnd
                         )
                     )
                 }

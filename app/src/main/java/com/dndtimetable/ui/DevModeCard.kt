@@ -47,12 +47,15 @@ import com.dndtimetable.system.AppLog
 import com.dndtimetable.system.DevClock
 import com.dndtimetable.system.DndController
 import com.dndtimetable.system.DndStateStore
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.withContext
 
 /**
  * 开发者模式：时间模拟 / 会话模拟 / 系统调试 + 状态速览。
@@ -239,9 +242,33 @@ fun DevModeCard(vm: MainViewModel) {
                     }
                     Text(status, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+
+                // 存储占用分项：定位「app 占用变大」涨在日志/缓存/数据库还是系统生成的目录
+                DevSection("存储占用") {
+                    var storage by remember { mutableStateOf("统计中…") }
+                    LaunchedEffect(enabled) {
+                        storage = withContext(Dispatchers.IO) {
+                            runCatching { storageBreakdown(context) }.getOrDefault("统计失败")
+                        }
+                        AppLog.a("存储占用\n$storage")
+                    }
+                    Text(storage, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }
+}
+
+/**
+ * 数据目录分项占用（KB，按大小倒序 + 总计）：定位「app 占用变大」的来源——
+ * 自己写的东西（files/cache/databases/shared_prefs）还是系统生成的（code_cache/app_webview 等）。
+ */
+private fun storageBreakdown(context: android.content.Context): String {
+    fun size(f: File): Long = f.walkTopDown().sumOf { if (it.isFile) it.length() else 0L }
+    val dirs = context.dataDir.listFiles()?.filter { it.isDirectory && it.canRead() } ?: return "无法读取"
+    val parts = dirs.map { it.name to size(it) }.filter { (_, b) -> b > 0 }.sortedByDescending { (_, b) -> b }
+    val total = parts.sumOf { it.second }
+    return parts.joinToString("\n") { (n, b) -> "$n: ${b / 1024} KB" } + "\n总计: ${total / 1024} KB"
 }
 
 /** 开发者卡片内的分组：主色小标题 + 内容（弱于页面级标题，强于说明文字）；bordered=true 整组套描边框。 */

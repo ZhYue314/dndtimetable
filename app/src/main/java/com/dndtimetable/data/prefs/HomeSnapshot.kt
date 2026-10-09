@@ -2,6 +2,7 @@ package com.dndtimetable.data.prefs
 
 import android.content.Context
 import com.dndtimetable.data.db.Course
+import com.dndtimetable.data.db.CourseDndRule
 import com.dndtimetable.data.db.Semester
 import com.dndtimetable.data.db.SpecialDate
 import com.dndtimetable.data.db.SpecialDateType
@@ -29,7 +30,10 @@ object HomeSnapshot {
         val semester: Semester? = null,
         val periods: List<Period> = emptyList(),
         /** 特殊日期（放假日/调休）：课表页的「休/班」角标首帧不晚一帧。 */
-        val specials: List<SpecialDate> = emptyList()
+        val specials: List<SpecialDate> = emptyList(),
+        /** 单节课免打扰规则 + 周末开关：课表页「不静音」角标首帧即出，不等 Room（旧快照没有，缺省即可）。 */
+        val dndRules: List<CourseDndRule> = emptyList(),
+        val weekendDnd: Boolean = false
     )
 
     private fun courseJson(c: Course): JSONObject = JSONObject()
@@ -101,6 +105,27 @@ object HomeSnapshot {
         scheduleId = j.optLong("scheduleId")
     )
 
+    private fun ruleJson(r: CourseDndRule): JSONObject = JSONObject()
+        .put("id", r.id)
+        .put("scheduleId", r.scheduleId)
+        .put("courseId", r.courseId)
+        .put("dateStart", r.dateStart)
+        .put("dateEnd", r.dateEnd)
+        .put("periodStart", r.periodStart ?: JSONObject.NULL)
+        .put("periodEnd", r.periodEnd ?: JSONObject.NULL)
+        .put("enabled", r.enabled)
+
+    private fun ruleFromJson(j: JSONObject): CourseDndRule = CourseDndRule(
+        id = j.optLong("id"),
+        scheduleId = j.optLong("scheduleId", 1),
+        courseId = j.optLong("courseId"),
+        dateStart = j.optLong("dateStart"),
+        dateEnd = j.optLong("dateEnd"),
+        periodStart = if (j.has("periodStart") && !j.isNull("periodStart")) j.optInt("periodStart") else null,
+        periodEnd = if (j.has("periodEnd") && !j.isNull("periodEnd")) j.optInt("periodEnd") else null,
+        enabled = j.optBoolean("enabled", true)
+    )
+
     fun save(context: Context, d: Data) {
         fun arr(list: List<Course>) = JSONArray().apply { list.forEach { put(courseJson(it)) } }
         val json = JSONObject()
@@ -114,6 +139,8 @@ object HomeSnapshot {
             .put("semester", d.semester?.let { semesterJson(it) } ?: JSONObject.NULL)
             .put("periods", PeriodTable.encode(d.periods))
             .put("specials", JSONArray().apply { d.specials.forEach { put(specialJson(it)) } })
+            .put("dndRules", JSONArray().apply { d.dndRules.forEach { put(ruleJson(it)) } })
+            .put("weekendDnd", d.weekendDnd)
         context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
             .edit().putString(KEY, json.toString()).apply()
     }
@@ -138,7 +165,11 @@ object HomeSnapshot {
             periods = j.optString("periods", "").takeIf { it.isNotBlank() }?.let { PeriodTable.decode(it) } ?: emptyList(),
             specials = j.optJSONArray("specials")?.let { a ->
                 (0 until a.length()).map { specialFromJson(a.getJSONObject(it)) }
-            } ?: emptyList()
+            } ?: emptyList(),
+            dndRules = j.optJSONArray("dndRules")?.let { a ->
+                (0 until a.length()).map { ruleFromJson(a.getJSONObject(it)) }
+            } ?: emptyList(),
+            weekendDnd = j.optBoolean("weekendDnd", false)
         )
     }.getOrNull()
 

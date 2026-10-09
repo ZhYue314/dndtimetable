@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import com.dndtimetable.di.AppGraph
 import com.dndtimetable.system.AppLog
+import com.dndtimetable.system.AppFg
 import com.dndtimetable.system.CrashLog
 import com.dndtimetable.system.DevClock
 import com.dndtimetable.system.MediaMuteMode
@@ -22,6 +23,7 @@ class DndTimetableApp : Application() {
         super.onCreate()
         AppLog.init(this)   // 必须最先：其后所有日志按档位落盘
         CrashLog.install(this)
+        AppFg.install(this) // 授权页跳转判断「是否真的切出 App」用（必须在任何 Activity 启动前）
         AppGraph.init(this)
         // 开发者模式：把模拟时间偏移同步到全局时钟
         CoroutineScope(Dispatchers.Default).launch {

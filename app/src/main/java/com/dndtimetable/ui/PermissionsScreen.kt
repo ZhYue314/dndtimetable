@@ -156,6 +156,7 @@ import com.dndtimetable.system.CrashLog
 import com.dndtimetable.system.DevClock
 import com.dndtimetable.system.RomFamily
 import com.dndtimetable.system.detectRomFamily
+import com.dndtimetable.system.launchPermPage
 import com.dndtimetable.system.openAutoStartSettings
 import com.dndtimetable.system.openBatterySettings
 import com.dndtimetable.widget.CourseWidgetProvider
@@ -316,23 +317,26 @@ fun DatePickerField(label: String, value: LocalDate?, onChange: (LocalDate) -> U
 
 /**
  * 免打扰权限页：优先直达本应用的「勿扰控制」详情页（AOSP 11+ / 澎湃等，一个开关），
- * 老 ROM 无此页则回退到「通知使用权」应用列表（在其中找「免打扰课表」）。
+ * 秒退型 ROM 自动落到「通知使用权」应用列表（在其中找「免打扰课表」）——见 [launchPermPage]。
+ *
+ * 荣耀/华为/HarmonyOS 直接跳过详情页：带包名的 `NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS`
+ * 能解析、也能跳过去，但会被系统立刻拒绝（页面一两百毫秒就退回来）。XXPermissions 在
+ * 荣耀 MagicOS 4~9（Magic V5/magic4/80 Pro/X20 SE/Play5）与华为 EMUI 11（nova 8）上实测全中，
+ * 故这些品牌首选 `ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS`（勿扰权限列表页）。
  */
 fun openDndSettings(context: Context) {
     AppLog.a("去授权: 通知使用权")
-    val detail = Intent("android.settings.NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS")
-        .setData(Uri.fromParts("package", context.packageName, null))
+    val family = detectRomFamily()
+    val list = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    if (runCatching { context.startActivity(detail) }.isSuccess) {
-        AppLog.a("权限页路径 通知使用权 → NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS")
-        return
+    val steps = mutableListOf<Pair<String, Intent>>()
+    if (family != RomFamily.MAGICOS && family != RomFamily.HUAWEI) {
+        steps += "本应用勿扰详情" to Intent("android.settings.NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS")
+            .setData(Uri.fromParts("package", context.packageName, null))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    val ok = runCatching {
-        context.startActivity(
-            Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-    }.isSuccess
-    AppLog.a("权限页路径 通知使用权 → ${if (ok) "NOTIFICATION_POLICY_ACCESS_SETTINGS(回退)" else "打开失败"}")
+    steps += "通知使用权列表" to list
+    launchPermPage(context, "通知使用权", steps)
 }
 
 /** 精确闹钟：带 package 才直达本应用页（不带则各 ROM 显示应用列表，用户找不到入口）。Android 12+ 才有此页。 */

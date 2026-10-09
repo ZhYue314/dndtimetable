@@ -208,8 +208,9 @@ fun AboutScreen(vm: MainViewModel, onBack: () -> Unit, onPermissions: () -> Unit
                 val updVisible = up.options.filterNot { it.version in updDismissed }
                 AboutRow(Icons.Rounded.SystemUpdate, "检查更新", trailing = when {
                     up.phase == UpdatePhase.CHECKING -> "检查中…"
-                    // 候选全被跳过 → 视为无更新
-                    up.phase == UpdatePhase.READY && updVisible.isEmpty() -> "已是最新"
+                    // 候选全被跳过 → 标明"已跳过"（区别于真没有新版；解除去开发者模式「清除更新跳过记录」）
+                    up.phase == UpdatePhase.READY && updVisible.isEmpty() ->
+                        up.options.firstOrNull()?.version?.let { "已跳过 v$it" } ?: "已是最新"
                     up.phase == UpdatePhase.READY && updVisible.size > 1 -> "发现 ${updVisible.size} 个版本"
                     up.phase == UpdatePhase.READY -> "发现 v${updVisible.first().version}"
                     up.phase == UpdatePhase.DOWNLOADING -> "下载中…"

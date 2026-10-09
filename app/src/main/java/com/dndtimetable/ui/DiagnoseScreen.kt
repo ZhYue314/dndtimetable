@@ -185,7 +185,8 @@ fun DiagnoseScreen(vm: MainViewModel, onBack: () -> Unit) {
     var logLevel by remember { mutableStateOf(AppLog.level) }
     var logSize by remember { mutableStateOf(AppLog.sizeBytes()) }
     var logMsg by remember { mutableStateOf<String?>(null) }
-    val logLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+    // MIME 必须与 .md 匹配：text/plain 会被文件选择器强制补 ".txt"（出现 .md.txt 双后缀）
+    val logLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
         if (uri != null) vm.exportLog(uri) { logMsg = it; logSize = AppLog.sizeBytes() }
     }
     val exactNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -278,7 +279,7 @@ fun DiagnoseScreen(vm: MainViewModel, onBack: () -> Unit) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({
                     if (AppLog.sizeBytes() == 0L) logMsg = "暂无日志"
-                    else logLauncher.launch("dndtimetable日志_${DevClock.fileStamp()}.txt")
+                    else logLauncher.launch("dndtimetable日志_${DevClock.fileStamp()}.md")
                 }, Modifier.weight(1f)) { Text("导出日志") }
                 OutlinedButton({
                     AppLog.clear(); logSize = 0; logMsg = "日志已清空"

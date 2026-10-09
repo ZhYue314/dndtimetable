@@ -479,6 +479,9 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    /** 清除全部跳过记录（开发者模式「清除跳过记录」按钮）：被跳过的版本重新参与弹窗判断。 */
+    suspend fun clearUpdateDismissed() { edit { it.remove(UPDATE_DISMISSED) } }
+
     /**
      * 获取测试版（开发者模式内开关）：更新检查同时查测试仓库（X.Y-test）。
      * 与 devEnabled 相互独立——关闭开发者模式不清除此项，测试推送照常。

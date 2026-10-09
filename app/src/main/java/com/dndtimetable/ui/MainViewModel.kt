@@ -51,6 +51,9 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -102,10 +105,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val refreshTick = MutableStateFlow(0)
 
     init {
-        // 查更新降优先级：等启动关键期（首帧渲染/引导页落定）过后再查（3s + 网络耗时），
-        // 不与建库迁移、首帧抢网络和 CPU；检查本身静默，更新弹窗最早也要 3s 后才可能出
+        // 查更新：1s 起查（首帧约几百毫秒已落定，不抢启动关键期）；结果只进 updateState，静默
         viewModelScope.launch {
-            delay(3_000)
+            delay(1_000)
             runCatching { checkUpdate() }
         }
         viewModelScope.launch {
@@ -159,6 +161,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { AppGraph.settings.addUpdateDismissed(versions) }
     }
 
+    /** 清除跳过记录并立即重查（checkSeq+1 重置弹窗隐藏态）：被「跳过此版本」屏蔽的版本重新可弹。 */
+    fun clearDismissedUpdates() {
+        AppLog.a("清除更新跳过记录")
+        viewModelScope.launch {
+            AppGraph.settings.clearUpdateDismissed()
+            checkUpdate()
+        }
+    }
+
     /** 获取测试版（开发者模式开关，独立于 devEnabled）：开启后更新检查同时查测试仓库。 */
     val betaOptIn: StateFlow<Boolean> = AppGraph.settings.betaOptIn
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -179,19 +190,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .getOrNull() ?: "?"
             // 必须直读 DataStore：betaOptIn 是 stateIn 占位初值 false，没人订阅过时 .value 不可信
             val beta = runCatching { AppGraph.settings.betaOptIn.first() }.getOrDefault(false)
-            // 双源对两个仓库都生效；测试仓库网络失败/不存在 → null，静默只按正式仓库出候选
-            val official = withContext(Dispatchers.IO) { UpdateChecker.fetchLatest() }
-            val test = if (beta) withContext(Dispatchers.IO) { UpdateChecker.fetchLatest(UpdateChecker.TEST_REPO) } else null
-            val picked = UpdateChecker.pickOptions(official, test, current)
-            // 入选候选补 Release 说明（仅新版本才有入选者，最多 2 次 API，best-effort）
-            val opts = withContext(Dispatchers.IO) {
-                picked.map { l ->
-                    UpdateOption(
-                        version = l.version, apkUrl = l.apkUrl, repo = l.repo, isTest = l.isTest,
-                        notes = l.notes ?: runCatching { UpdateChecker.fetchNotes(l.repo) }.getOrNull()
-                    )
-                }
+            // 两仓库并行查（各自内部仍是双源按序），弹窗不串行等两次网络
+            val (official, test) = coroutineScope {
+                val o = async(Dispatchers.IO) { UpdateChecker.fetchLatest() }
+                val t = if (beta) async(Dispatchers.IO) { UpdateChecker.fetchLatest(UpdateChecker.TEST_REPO) } else null
+                o.await() to t?.await()
             }
+            val picked = UpdateChecker.pickOptions(official, test, current)
+            // 立即落 READY（源 2 自带说明、源 1 无说明也先弹）：弹窗不等更新说明
+            var opts = picked.map { UpdateOption(it.version, it.apkUrl, it.notes, it.repo, it.isTest) }
             _updateState.value = when {
                 official == null && test == null -> UpdateState(UpdatePhase.FAILED, current, checkSeq = seq)
                 opts.isEmpty() -> UpdateState(UpdatePhase.LATEST, current, checkSeq = seq)
@@ -201,6 +208,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 "检查更新结果 ${_updateState.value.phase} 当前=$current 测试通道=$beta " +
                     "候选=[${opts.joinToString { "${it.version}${if (it.isTest) "(测试)" else "(正式)"}" }}]"
             )
+            // 缺说明的候选后台并行补拉，原位回填（弹窗已出，说明随后出现；期间又开了新一轮检查则放弃）
+            if (opts.any { it.notes == null }) {
+                opts = withContext(Dispatchers.IO) {
+                    coroutineScope {
+                        opts.map { o ->
+                            async {
+                                if (o.notes != null) o
+                                else o.copy(notes = runCatching { UpdateChecker.fetchNotes(o.repo) }.getOrNull())
+                            }
+                        }.awaitAll()
+                    }
+                }
+                val cur = _updateState.value
+                if (cur.phase == UpdatePhase.READY && cur.checkSeq == seq) {
+                    _updateState.value = cur.copy(options = opts)
+                }
+            }
         }
     }
 

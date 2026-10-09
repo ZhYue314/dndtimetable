@@ -214,6 +214,12 @@ fun DevModeCard(vm: MainViewModel) {
                         }
                         Switch(checked = beta, onCheckedChange = { vm.setBetaOptIn(it) })
                     }
+                    // 被「跳过此版本」屏蔽的版本没有其他解除入口（DataStore 只能 App 内清）；
+                    // 清除后立即重查，弹窗按新候选重新出现
+                    OutlinedButton({
+                        vm.clearDismissedUpdates()
+                        t("已清除跳过记录，稍后重新弹窗")
+                    }, Modifier.fillMaxWidth()) { Text("清除更新跳过记录", fontSize = 12.sp) }
                 }
 
                 DevSection("状态速览") {

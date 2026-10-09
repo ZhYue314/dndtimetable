@@ -14,7 +14,9 @@ import com.dndtimetable.system.SilentExecutor
 import com.dndtimetable.system.VolumeWatcher
 import com.dndtimetable.widget.CourseWidgetProvider
 import kotlinx.coroutines.flow.first
+import java.time.Instant
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 /**
  * 计算下一个触发点、同步当前免打扰状态，并排好精确闹钟。
@@ -166,7 +168,19 @@ object ScheduleHelper {
         // 同步刷新常驻通知与小组件
         StatusNotification.update(context)
         CourseWidgetProvider.updateAll(context)
+        // 排程结果留痕（变化才记：refresh 每次回前台都跑，不变不刷屏）——排障"为什么没静音"的第一现场
+        val nextDesc = r.next?.let {
+            "${Instant.ofEpochMilli(it.timeMillis).atZone(zone).format(NEXT_FMT)} ${if (it.start) "静音开始" else "静音结束"}"
+        } ?: "无"
+        if (nextDesc != lastNextLog) {
+            lastNextLog = nextDesc
+            AppLog.a("排程完成 下次=$nextDesc${if (r.silentNow) "（当前在静音窗口内）" else ""}")
+        }
     }
+
+    /** 上次记录的"下次事件"（排程完成日志去重用）。 */
+    private var lastNextLog: String? = null
+    private val NEXT_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
     /**
      * 当前静音窗口的结束时间（毫秒）；不在窗口内返回 null。

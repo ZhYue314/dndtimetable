@@ -45,7 +45,7 @@ object AppLog {
         // 导出文件头：机型/系统版本/App 版本/ROM 族——单独发一份日志也能定位机型适配问题
         header = runCatching {
             val ver = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
-            "设备: ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) | ROM: ${detectRomFamily().label} | 应用: $ver"
+            "设备: ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) | ROM: ${detectRomFamily().label} | 版本: $ver"
         }.getOrDefault("")
         val prefs = context.getSharedPreferences("applog", Context.MODE_PRIVATE)
         // 档位从未设置过 → 默认「详细」（操作/错误/调试全记）；用户在诊断页开关后以保存值为准。
@@ -103,13 +103,16 @@ object AppLog {
     }
 
     /**
-     * 导出为 Markdown：标题 + 设备信息列表 + 日志代码块（```log 围栏）。
+     * 导出为 Markdown：标题 + 设备/版本信息 + 导出时间与档位 + 日志代码块（```log 围栏）。
      * 结构化后对模型/渲染都更友好；无日志返回空串（调用方按空给"暂无日志"）。
      */
     fun exportText(): String = runCatching {
         val body = listOfNotNull(old?.takeIf { it.exists() }, file?.takeIf { it.exists() })
             .joinToString("") { it.readText() }
-        if (body.isEmpty()) "" else "# 免打扰课表导出日志\n\n- $header\n\n```log\n$body```\n"
+        if (body.isEmpty()) return@runCatching ""
+        val exported = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val lv = when (level) { Level.OFF -> "关闭"; Level.ERR -> "仅错误"; Level.ALL -> "开启" }
+        "# 免打扰课表导出日志\n\n- $header\n- 导出: $exported | 日志档位: $lv\n\n```log\n$body```\n"
     }.getOrDefault("")
 
     fun sizeBytes(): Long = runCatching {

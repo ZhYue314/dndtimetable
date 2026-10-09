@@ -17,12 +17,13 @@ class ScheduleReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val kindId = intent.getIntExtra("kind", AlarmKind.DND_START.requestCode)
         val kind = AlarmKind.values().firstOrNull { it.requestCode == kindId } ?: AlarmKind.DND_START
-        AppLog.d("dndtimetable", "onReceive kind=$kind")
+        // 触发时刻是排障核心（"8:00 到底响没响"），升为 A 级：档位只关详细日志时也留痕
+        AppLog.a("闹钟触发 kind=$kind")
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 if (!AppGraph.settings.schedulingActive()) {
-                    AppLog.d("dndtimetable", "调度已关闭（或未授权），忽略")
+                    AppLog.a("闹钟触发但调度已关闭（或未授权），忽略")
                     AlarmScheduler.cancel(context)
                     StatusNotification.cancel(context)
                     return@launch

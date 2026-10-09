@@ -375,38 +375,58 @@ fun App(
         }
     }
 
-    // 更新弹窗：发现新版本即弹（含引导第一页）。规则——「关闭」记版本号，该版本不再提示、
-    // 更高版本出来后重新提示；但没看完引导（guideSeen=false）时关闭仅本次会话隐藏，下次启动照弹。
+    // 更新弹窗：正式/测试两源合并出 0~2 个候选（按版本降序），两个时单选切换、按钮跟随选中项。
+    // 「关闭」把本次展示的版本记入屏蔽集合，该版本不再提示、更新版本出现后重弹；
+    // 没看完引导（guideSeen=false）时屏蔽仅本会话生效，下次启动照弹（与引导同一套"没看完再进"逻辑）。
     val up by vm.updateState.collectAsState()
     val updDismissed by vm.updateDismissed.collectAsState()
-    var updHidden by remember { mutableStateOf(false) }   // 本会话内弹窗被关闭/点了更新
-    val updVer = up.version
-    if (up.phase == UpdatePhase.READY && updVer != null && !updHidden &&
-        (!guideSeen || updDismissed != updVer)
-    ) {
+    var updHidden by remember { mutableStateOf(false) }
+    val shownOptions = if (!guideSeen) up.options else up.options.filterNot { it.version in updDismissed }
+    var updSelected by remember { mutableStateOf<String?>(null) }
+    val selectedOpt = shownOptions.find { it.version == updSelected } ?: shownOptions.firstOrNull()
+    if (up.phase == UpdatePhase.READY && !updHidden && selectedOpt != null) {
+        fun dismissUpdateDialog() {
+            updHidden = true
+            vm.dismissUpdate(shownOptions.map { it.version })
+        }
         AlertDialog(
-            onDismissRequest = { updHidden = true; vm.dismissUpdate(updVer) },
-            title = { Text("发现新版本 v$updVer") },
+            onDismissRequest = { dismissUpdateDialog() },
+            title = { Text("发现新版本") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "当前版本 v${up.current ?: "?"} → 最新版本 v$updVer",
-                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold
-                    )
+                    Text("当前版本 v${up.current ?: "?"}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    shownOptions.forEach { opt ->
+                        val sel = opt.version == selectedOpt.version
+                        Row(
+                            Modifier.fillMaxWidth().clickable { updSelected = opt.version },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (shownOptions.size > 1) {
+                                RadioButton(selected = sel, onClick = { updSelected = opt.version })
+                            }
+                            Text(
+                                "v${opt.version}（${if (opt.isTest) "测试版" else "正式版"}）",
+                                fontSize = 14.sp,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                     HorizontalDivider()
-                    Text(up.notes ?: "（本次更新暂无更新说明）", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        selectedOpt.notes ?: "（本次更新暂无更新说明）",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             },
             confirmButton = {
                 TextButton({
                     updHidden = true
-                    AppLog.a("更新弹窗 点击更新 v$updVer")
-                    vm.downloadUpdate { f -> if (f != null) installApk(appContext, f) }
-                }) { Text("更新") }
+                    AppLog.a("更新弹窗 点击更新 ${selectedOpt.version}")
+                    vm.downloadUpdate(selectedOpt) { f -> if (f != null) installApk(appContext, f) }
+                }) { Text("更新 v${selectedOpt.version}") }
             },
-            dismissButton = {
-                TextButton({ updHidden = true; vm.dismissUpdate(updVer) }) { Text("关闭") }
-            }
+            dismissButton = { TextButton({ dismissUpdateDialog() }) { Text("关闭") } }
         )
     }
 

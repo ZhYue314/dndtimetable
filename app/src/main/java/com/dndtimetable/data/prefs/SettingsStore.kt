@@ -240,7 +240,8 @@ class SettingsStore(private val context: Context) {
             "force_zero_volume" to "兼容模式·强制降音量",
             "online_dnd_backfilled" to "网络课免打扰回填标记",
             "jiaowu_url" to "教务网页地址",
-            "update_dismissed" to "已忽略的更新版本"
+            "update_dismissed" to "已忽略的更新版本",
+            "beta_opt_in" to "获取测试版"
         )
 
         private val BUFFER_PRE_SEC = intPreferencesKey("buffer_pre_sec")
@@ -275,6 +276,7 @@ class SettingsStore(private val context: Context) {
         private val ONLINE_DND_BACKFILLED = booleanPreferencesKey("online_dnd_backfilled")
         private val JIAOWU_URL = stringPreferencesKey("jiaowu_url")
         private val UPDATE_DISMISSED = stringPreferencesKey("update_dismissed")
+        private val BETA_OPT_IN = booleanPreferencesKey("beta_opt_in")
         const val DEFAULT_NOTICE_LEAD_MIN = 20
         const val DEFAULT_TPL_SMALL = "非静音，开始时间{时间}"
         const val DEFAULT_TPL_BIG = "{课程}，{教室}，{时间}"
@@ -460,9 +462,29 @@ class SettingsStore(private val context: Context) {
     val jiaowuUrl: Flow<String> = context.dataStore.data.map { it[JIAOWU_URL] ?: "" }
     suspend fun setJiaowuUrl(v: String) { edit { it[JIAOWU_URL] = v.trim() } }
 
-    /** 更新弹窗点过「关闭」的版本号：该版本不再提示；更高版本发布后重新提示（空串=没有忽略过）。 */
-    val updateDismissed: Flow<String> = context.dataStore.data.map { it[UPDATE_DISMISSED] ?: "" }
-    suspend fun setUpdateDismissed(v: String) { edit { it[UPDATE_DISMISSED] = v } }
+    /**
+     * 更新弹窗点过「关闭」的版本集合（逗号分隔存储）：集合内的版本不再提示，更新的版本出现后重新提示。
+     * 兼容旧数据：升级前存的是单个版本号，按逗号拆同样成立。
+     */
+    val updateDismissed: Flow<Set<String>> = context.dataStore.data.map {
+        (it[UPDATE_DISMISSED] ?: "").split(',').map(String::trim).filter(String::isNotEmpty).toSet()
+    }
+
+    /** 记入被关闭的版本（同一次 edit 内合并去重，最多留最近 30 个，防无限增长）。 */
+    suspend fun addUpdateDismissed(versions: List<String>) {
+        if (versions.isEmpty()) return
+        edit { p ->
+            val old = (p[UPDATE_DISMISSED] ?: "").split(',').filter { it.isNotEmpty() }
+            p[UPDATE_DISMISSED] = (old + versions).distinct().takeLast(30).joinToString(",")
+        }
+    }
+
+    /**
+     * 获取测试版（开发者模式内开关）：更新检查同时查测试仓库（X.Y-test）。
+     * 与 devEnabled 相互独立——关闭开发者模式不清除此项，测试推送照常。
+     */
+    val betaOptIn: Flow<Boolean> = context.dataStore.data.map { it[BETA_OPT_IN] ?: false }
+    suspend fun setBetaOptIn(b: Boolean) { edit { it[BETA_OPT_IN] = b } }
 
     suspend fun getDefaultPeriods(): List<Period> = defaultPeriods.first()
     suspend fun getPeriodsFor(scheduleId: Long): List<Period> = periodsFor(scheduleId).first()

@@ -118,15 +118,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 应用更新检查状态（启动自动查一次；有新版本弹更新窗，关于页「检查更新」行展示并触发下载安装）。 */
+    /** 更新弹窗的一个候选（0~2 个：正式/测试各一，按版本降序）。 */
+    data class UpdateOption(
+        val version: String,
+        val apkUrl: String,
+        /** Release 更新说明（弹窗展示；拉取失败为 null）。 */
+        val notes: String? = null,
+        /** 来源仓库（补拉说明、日志用）。 */
+        val repo: String = UpdateChecker.REPO,
+        val isTest: Boolean = false
+    )
+
+    /** 应用更新检查状态（启动延时静默查；有新版本弹更新窗，关于页「检查更新」行展示并触发下载安装）。 */
     data class UpdateState(
         val phase: UpdatePhase = UpdatePhase.IDLE,
-        val version: String? = null,
-        val apkUrl: String? = null,
-        /** GitHub Release 更新说明（弹窗"新版本特性/修复项"；拉取失败为 null）。 */
-        val notes: String? = null,
-        /** 当前已安装版本（弹窗展示"当前 → 最新"）。 */
-        val current: String? = null
+        /** 当前已安装版本（弹窗展示"当前版本"）。 */
+        val current: String? = null,
+        val options: List<UpdateOption> = emptyList()
     )
 
     private val _updateState = MutableStateFlow(UpdateState())
@@ -140,52 +148,72 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _perm = MutableStateFlow(PermUi())
     val perm: StateFlow<PermUi> = _perm
 
-    /** 更新弹窗点「关闭」记录的版本：该版本不再提示，更高版本出来后重新提示。 */
-    val updateDismissed: StateFlow<String> = AppGraph.settings.updateDismissed
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
-    fun dismissUpdate(ver: String) {
-        AppLog.a("关闭更新弹窗 版本 $ver（不再提示）")
-        viewModelScope.launch { AppGraph.settings.setUpdateDismissed(ver) }
+    /** 更新弹窗点「关闭」记录的版本集合：集合内的版本不再提示，更新的版本出现后重新提示。 */
+    val updateDismissed: StateFlow<Set<String>> = AppGraph.settings.updateDismissed
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+    fun dismissUpdate(versions: List<String>) {
+        if (versions.isEmpty()) return
+        AppLog.a("关闭更新弹窗 版本 ${versions.joinToString()}（不再提示）")
+        viewModelScope.launch { AppGraph.settings.addUpdateDismissed(versions) }
+    }
+
+    /** 获取测试版（开发者模式开关，独立于 devEnabled）：开启后更新检查同时查测试仓库。 */
+    val betaOptIn: StateFlow<Boolean> = AppGraph.settings.betaOptIn
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    fun setBetaOptIn(b: Boolean) = viewModelScope.launch {
+        AppLog.a("获取测试版 $b")
+        AppGraph.settings.setBetaOptIn(b)
+        checkUpdate()   // 切换通道立即重查：弹窗/关于页马上反映新候选
     }
 
     fun checkUpdate() {
         if (_updateState.value.phase == UpdatePhase.CHECKING) return
-        _updateState.value = UpdateState(UpdatePhase.CHECKING)
+        _updateState.value = UpdateState(UpdatePhase.CHECKING, _updateState.value.current)
         AppLog.a("检查更新")
         viewModelScope.launch {
-            val latest = withContext(Dispatchers.IO) { UpdateChecker.fetchLatest() }
             val app = getApplication<Application>()
             val current = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }
                 .getOrNull() ?: "?"
-            _updateState.value = when {
-                latest == null -> UpdateState(UpdatePhase.FAILED)
-                UpdateChecker.isNewer(latest.version, current) ->
-                    UpdateState(
-                        UpdatePhase.READY, latest.version, latest.apkUrl,
-                        // 仅发现新版本才补拉一次 Release 说明（弹窗展示；失败不阻塞更新）
-                        notes = latest.notes ?: withContext(Dispatchers.IO) { UpdateChecker.fetchNotes() },
-                        current = current
+            val beta = betaOptIn.value
+            // 双源对两个仓库都生效；测试仓库网络失败/不存在 → null，静默只按正式仓库出候选
+            val official = withContext(Dispatchers.IO) { UpdateChecker.fetchLatest() }
+            val test = if (beta) withContext(Dispatchers.IO) { UpdateChecker.fetchLatest(UpdateChecker.TEST_REPO) } else null
+            val picked = UpdateChecker.pickOptions(official, test, current)
+            // 入选候选补 Release 说明（仅新版本才有入选者，最多 2 次 API，best-effort）
+            val opts = withContext(Dispatchers.IO) {
+                picked.map { l ->
+                    UpdateOption(
+                        version = l.version, apkUrl = l.apkUrl, repo = l.repo, isTest = l.isTest,
+                        notes = l.notes ?: runCatching { UpdateChecker.fetchNotes(l.repo) }.getOrNull()
                     )
-                else -> UpdateState(UpdatePhase.LATEST, current = current)
+                }
             }
-            AppLog.a("检查更新结果 ${_updateState.value.phase} ${_updateState.value.version ?: ""}")
+            _updateState.value = when {
+                official == null && test == null -> UpdateState(UpdatePhase.FAILED, current)
+                opts.isEmpty() -> UpdateState(UpdatePhase.LATEST, current)
+                else -> UpdateState(UpdatePhase.READY, current, opts)
+            }
+            AppLog.a(
+                "检查更新结果 ${_updateState.value.phase} 当前=$current 测试通道=$beta " +
+                    "候选=[${opts.joinToString { "${it.version}${if (it.isTest) "(测试)" else "(正式)"}" }}]"
+            )
         }
     }
 
-    /** 下载新 APK 到缓存 share/ 目录（FileProvider 已放行该路径），完成后回调文件供调用方拉起安装。 */
-    fun downloadUpdate(onDone: (File?) -> Unit) {
+    /** 下载选中候选的 APK 到缓存 share/ 目录（FileProvider 已放行该路径），完成后回调文件供调用方拉起安装。 */
+    fun downloadUpdate(opt: UpdateOption, onDone: (File?) -> Unit) {
         val st = _updateState.value
-        if (st.phase != UpdatePhase.READY || st.apkUrl == null) { onDone(null); return }
+        if (st.phase != UpdatePhase.READY || st.options.isEmpty()) { onDone(null); return }
         _updateState.value = st.copy(phase = UpdatePhase.DOWNLOADING)
-        AppLog.a("下载更新 ${st.version}")
+        AppLog.a("下载更新 ${opt.version}")
         viewModelScope.launch {
             val file = withContext(Dispatchers.IO) {
                 val dest = File(File(getApplication<Application>().cacheDir, "share").apply { mkdirs() },
-                    "免打扰课表-${st.version}.apk")
-                if (UpdateChecker.download(st.apkUrl, dest)) dest else null
+                    "免打扰课表-${opt.version}.apk")
+                if (UpdateChecker.download(opt.apkUrl, dest)) dest else null
             }
-            _updateState.value = if (file != null) st else UpdateState(UpdatePhase.FAILED)
-            AppLog.a("下载更新结果 ${if (file != null) "成功" else "失败"} ${st.version}")
+            _updateState.value = if (file != null) st else UpdateState(UpdatePhase.FAILED, st.current)
+            AppLog.a("下载更新结果 ${if (file != null) "成功" else "失败"} ${opt.version}")
             onDone(file)
         }
     }

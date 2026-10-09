@@ -65,6 +65,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun DevModeCard(vm: MainViewModel) {
     val enabled by vm.devEnabled.collectAsState()
+    val beta by vm.betaOptIn.collectAsState()
     val offsetMin by vm.devOffsetMin.collectAsState()
     val forceZero by vm.forceZeroVolume.collectAsState()
     val context = LocalContext.current
@@ -196,6 +197,22 @@ fun DevModeCard(vm: MainViewModel) {
                             checked = forceZero,
                             onCheckedChange = { vm.setForceZeroVolume(it); t(if (it) "已启用兼容模式" else "已关闭兼容模式") }
                         )
+                    }
+                }
+
+                // 测试通道开关：与 devEnabled 相互独立——关闭开发者模式不清除此项（测试推送照常），
+                // 退出测试版需要回到这里关掉（说明文案写明，避免"关了开发者模式就失效"的误解）
+                DevSection("测试版") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("获取测试版", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "开启后更新检查同时查测试仓库（X.Y-test），弹窗可选正式/测试两个版本（同号时正式优先）；" +
+                                    "关闭开发者模式不影响此开关，退出测试版请回来关闭。",
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = beta, onCheckedChange = { vm.setBetaOptIn(it) })
                     }
                 }
 

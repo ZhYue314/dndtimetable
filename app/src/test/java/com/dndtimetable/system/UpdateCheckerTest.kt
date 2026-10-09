@@ -19,6 +19,65 @@ class UpdateCheckerTest {
     }
 
     @Test
+    fun versionCompareWithSuffix() {
+        // 测试后缀不参与数值段：1.1-test 的数值核心是 1.1
+        assertTrue(UpdateChecker.isNewer("1.1-test", "1.0"))
+        assertTrue(UpdateChecker.isNewer("1.2-test", "1.1"))
+        // 同号：正式 > 测试（1.1-test 是 1.1 的候选包，正式发布后即作废）
+        assertTrue(UpdateChecker.isNewer("1.1", "1.1-test"))
+        assertTrue(UpdateChecker.isNewer("1.2", "1.1-test"))
+        assertFalse(UpdateChecker.isNewer("1.1-test", "1.1"))
+        assertFalse(UpdateChecker.isNewer("1.1-test", "1.1-test"))
+    }
+
+    @Test
+    fun pickOptionsCases() {
+        fun latest(v: String, repo: String = UpdateChecker.REPO) = UpdateChecker.Latest(v, "url", repo)
+        val official = latest("1.1")
+        val test12 = latest("1.2-test", UpdateChecker.TEST_REPO)
+        // 1）当前 1.0，正式 1.1 + 测试 1.2-test → 两个都给，降序（用户二选一）
+        assertEquals(
+            listOf("1.2-test", "1.1"),
+            UpdateChecker.pickOptions(official, test12, "1.0").map { it.version }
+        )
+        // 2）只有测试 1.1-test → 只给测试
+        assertEquals(
+            listOf("1.1-test"),
+            UpdateChecker.pickOptions(null, latest("1.1-test", UpdateChecker.TEST_REPO), "1.0").map { it.version }
+        )
+        // 3）同号：正式 1.1 + 测试 1.1-test → 测试被压制，只给正式
+        assertEquals(
+            listOf("1.1"),
+            UpdateChecker.pickOptions(official, latest("1.1-test", UpdateChecker.TEST_REPO), "1.0").map { it.version }
+        )
+        // 4）正式更高（1.2）+ 测试较旧（1.1-test）→ 只给正式
+        assertEquals(
+            listOf("1.2"),
+            UpdateChecker.pickOptions(latest("1.2"), latest("1.1-test", UpdateChecker.TEST_REPO), "1.0").map { it.version }
+        )
+        // 5）正式已与当前相同，测试更新 → 只给测试
+        assertEquals(
+            listOf("1.2-test"),
+            UpdateChecker.pickOptions(official, test12, "1.1").map { it.version }
+        )
+        // 6）都不比当前新（含 1.2 正式 + 1.2-test 对 1.2 正式）→ 空
+        assertEquals(
+            emptyList<String>(),
+            UpdateChecker.pickOptions(latest("1.2"), latest("1.2-test", UpdateChecker.TEST_REPO), "1.2").map { it.version }
+        )
+        // 7）测试仓库传了不带 -test 的版本（违反纪律）→ 忽略
+        assertEquals(
+            emptyList<String>(),
+            UpdateChecker.pickOptions(null, latest("1.2", UpdateChecker.TEST_REPO), "1.0").map { it.version }
+        )
+        // 8）双源全失败 → 空
+        assertEquals(
+            emptyList<String>(),
+            UpdateChecker.pickOptions(null, null, "1.0").map { it.version }
+        )
+    }
+
+    @Test
     fun locationTag() {
         // 源 1（302 Location）→ tag 提取：绝对/相对地址都要能解出 tag
         assertEquals("v1.0", UpdateChecker.tagFromLocation(

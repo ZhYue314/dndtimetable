@@ -316,7 +316,7 @@ fun WebImportScreen(vm: MainViewModel, onBack: () -> Unit) {
             factory = { ctx ->
                 android.webkit.WebView(ctx).apply {
                     // HyperOS 4/Android 17 + WebView 151：硬件层会让整个应用窗口变白（连 Compose 文字一起消失），
-                    // 软件层渲染可正常显示；教务登录页简单，性能足够。见项目书 §9.3-C
+                    // 软件层渲染可正常显示；教务登录页简单，性能足够。见项目书 04-progress §3.3-C
                     setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true

@@ -1,7 +1,8 @@
 *.iml
 .gradle
 /tools/
-/docs/dndtimetable-project-book.md
+/docs/book/
+/AGENTS.md
 /local.properties
 /keystore
 /.idea

@@ -233,7 +233,7 @@ fun HomeScreen(vm: MainViewModel, onGotoSemester: () -> Unit, onGotoPermissions:
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("还没有课程", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimaryContainer)
                         Text("添加或导入课表后，才会按上课时间自动免打扰。", fontSize = 13.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
-                        // 单个按钮靠右（项目书 §5.9）
+                        // 单个按钮靠右（项目书 03-standards §1.9）
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             Button(onGotoCourses) { Text("去添加课表") }
                         }

@@ -11,7 +11,7 @@ import org.json.JSONObject
  * 1. github.com 的 latest 下载直链——302 的 Location 里就带 tag 与下载地址，不占 API 限额、国内通常更稳；
  * 2. GitHub API JSON——兜底（tag_name + assets + body 更新说明）。
  * 全失败返回 null（调用方显示「暂无更新」，不打扰）。
- * 版本规范见项目书 5.11：正式 `X.Y`、测试 `X.Y-test`，同号时正式 > 测试。
+ * 版本规范见项目书 03-standards §1.11：正式 `X.Y`、测试 `X.Y-test`，同号时正式 > 测试。
  */
 object UpdateChecker {
     /** 正式仓库。 */
@@ -122,17 +122,25 @@ object UpdateChecker {
             conn = URL(url).openConnection() as HttpURLConnection
             conn.connectTimeout = 10_000
             conn.readTimeout = 30_000
-            if (conn.responseCode != 200) return false
+            val code = conn.responseCode
+            if (code != 200) {
+                AppLog.w("dndtimetable", "download HTTP $code host=${hostOf(url)}")
+                return false
+            }
             dest.parentFile?.mkdirs()
             conn.inputStream.use { input ->
                 dest.outputStream().use { output -> input.copyTo(output) }
             }
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // 失败必须留因（host + 异常）：此前只记"失败"，无法区分连不上哪一跳
+            AppLog.w("dndtimetable", "download 失败 host=${hostOf(url)} ${e.javaClass.simpleName}: ${e.message}")
             dest.delete()
             false
         } finally {
             conn?.disconnect()
         }
     }
+
+    private fun hostOf(url: String) = runCatching { URL(url).host }.getOrDefault("?")
 }

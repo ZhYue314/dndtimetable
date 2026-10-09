@@ -238,7 +238,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val file = withContext(Dispatchers.IO) {
                 val dest = File(File(getApplication<Application>().cacheDir, "share").apply { mkdirs() },
                     "免打扰课表-${opt.version}.apk")
-                if (UpdateChecker.download(opt.apkUrl, dest)) dest else null
+                // 下载候选逐个试、成即止：① 检查拿到的直链（github 二跳到资产 CDN，国内直连常 10s 超时）
+                // ② 公共镜像前缀（gh-proxy，实测 1.3s 拉到完整 APK）
+                val candidates = listOf(
+                    opt.apkUrl,
+                    "https://gh-proxy.com/https://github.com/${opt.repo}/releases/download/v${opt.version}/app-release.apk"
+                )
+                var done = false
+                for (u in candidates) {
+                    AppLog.a("下载尝试 ${u.substringAfter("://").substringBefore("/")}")
+                    if (UpdateChecker.download(u, dest)) { done = true; break }
+                }
+                if (done) dest else null
             }
             _updateState.value = if (file != null) st else UpdateState(UpdatePhase.FAILED, st.current)
             AppLog.a("下载更新结果 ${if (file != null) "成功" else "失败"} ${opt.version}")

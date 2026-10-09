@@ -120,6 +120,21 @@ object StatusNotification {
         }
     }
 
+    /**
+     * 上次落盘的通知状态（"title|text|action"，"" = 已撤下）：变化才记 A 日志。
+     * 常驻卡每次 refresh 都会重发同内容，去重后日志只呈现"通知何时变成什么/何时撤下"。
+     */
+    private var lastCardLog: String? = null
+    private fun logCard(title: String?, text: String? = null, action: CardAction? = null) {
+        val key = if (title == null) "" else "$title|$text|$action"
+        if (key == lastCardLog) return
+        lastCardLog = key
+        AppLog.a(
+            if (title == null) "通知撤下"
+            else "通知显示: $title / $text" + (action?.let { "（按钮=$it）" } ?: "")
+        )
+    }
+
     fun cancel(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
         // 会话激活期间前台保活服务持有同 ID 通知（NOTIF_ID）：不能撤——撤了前台服务通知属违规
@@ -129,6 +144,7 @@ object StatusNotification {
             store.loadFilter() != null && !store.isSessionStale()
         }.getOrDefault(false)
         if (keepaliveOwns) return
+        logCard(null)
         runCatching { nm.cancel(NOTIF_ID) }
         runCatching { nm.cancel(101) }   // 旧版提醒 ID 残留清理
     }
@@ -159,6 +175,7 @@ object StatusNotification {
                     .setContentIntent(contentIntent(context))
                     .build()
             )
+            AppLog.a("调休提醒已发出: $title / $text")
         }
     }
 
@@ -334,6 +351,7 @@ object StatusNotification {
         runCatching {
             context.getSystemService(NotificationManager::class.java)
                 .notify(NOTIF_ID, buildCardNotification(context, title, text, action))
+            logCard(title, text, action)   // 发送成功才记；内容/按钮变化才落盘（见 logCard 去重）
         }
     }
 

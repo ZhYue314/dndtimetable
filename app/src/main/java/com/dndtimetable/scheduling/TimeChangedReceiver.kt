@@ -17,6 +17,8 @@ class TimeChangedReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_TIME_CHANGED && intent.action != Intent.ACTION_TIMEZONE_CHANGED) return
+        // 触发源留痕：改时间本身不会出现在日志里，否则只看到"排程完成"变了、看不出是改时触发
+        AppLog.a("系统时间/时区变化 → 重排 (${intent.action})")
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {

@@ -59,6 +59,12 @@ class MainActivity : ComponentActivity() {
         window.decorView.postDelayed({ vm.refresh() }, 1000)
     }
 
+    override fun onStop() {
+        super.onStop()
+        // 与"回到前台"对称：重建时间线用（进程后来在哪段时间被杀，边界就是最后一条退后台）
+        AppLog.a("退到后台")
+    }
+
     /** 接收 ACTION_SEND：文件（xls/xlsx/csv）、文字（课表文字）、图片（引导走 AI）。 */
     private fun handleShare(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND) return

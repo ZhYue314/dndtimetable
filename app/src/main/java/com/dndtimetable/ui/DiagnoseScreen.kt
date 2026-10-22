@@ -283,18 +283,13 @@ fun DiagnoseScreen(vm: MainViewModel, onBack: () -> Unit) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({
                     if (AppLog.sizeBytes() == 0L) logMsg = "暂无日志"
-                    else logLauncher.launch("dndtimetable日志_${DevClock.fileStamp()}.md")
-                }, Modifier.weight(1f)) { Text("导出完整日志") }
+                    else logDigestLauncher.launch("dndtimetable日志摘要_${DevClock.fileStamp()}.md")
+                }, Modifier.weight(1f)) { Text("精简导出") }
                 OutlinedButton({
                     if (AppLog.sizeBytes() == 0L) logMsg = "暂无日志"
-                    else logDigestLauncher.launch("dndtimetable日志摘要_${DevClock.fileStamp()}.md")
-                }, Modifier.weight(1f)) { Text("导出精简摘要") }
+                    else logLauncher.launch("dndtimetable日志_${DevClock.fileStamp()}.md")
+                }, Modifier.weight(1f)) { Text("完整导出") }
             }
-            Text(
-                "精简摘要会把同类系统日志按天聚合（保留次数与首末时间），操作/异常照原样保留；" +
-                    "需要精确时间点或发给开发者深挖时请导出完整日志。",
-                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({
                     AppLog.clear(); logSize = 0; logMsg = "日志已清空"

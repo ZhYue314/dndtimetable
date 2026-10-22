@@ -8,12 +8,24 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * 可导出的调试日志：logcat 照常输出；档位开关（运行自检页「调试日志」）控制落盘——
  * 「开启」=详细全记（D/W/E + 操作日志），「关闭」= 一行都不落盘。用户导出文件发给开发者即可定位问题。
  * 单线程异步写，写失败静默（日志不能反过来拖垮应用）。
+ *
+ * 写入端去重：连续出现的**完全相同**日志（level/tag/消息全等、间隔 ≤2s）只写第一条，run 结束时
+ * 补一条「连续重复 N 次（首末时间），已合并」——直接在落盘时减少重复量，且不合并参数不同的日志
+ * （参数级聚合只放在导出摘要，完整原文始终可查）。ACTION 操作日志与 E 级错误不参与折叠。
+ *
+ * 级别约定（导出/过滤依赖它，别再拿 W 记普通过程信息）：
+ * - D：正常流程细节（高频、量大；出问题定位用，导出摘要会按模板聚合）；
+ * - W：降级 / 异常 / 需要人关注的用户干预（每次出现都值得看，摘要里逐条保留）；
+ * - E：错误（异常、失败堆栈；档位「仅错误」只落 E）。
+ *
  * ponytail: 单文件 512KB 滚动一次（old），导出 = old + 当前；再讲究就上日志库。
+ * 导出支持两种视图：完整原文（[exportText]）与精简摘要（[exportDigestText]，见 [LogDigest]）。
  */
 object AppLog {
 
@@ -37,6 +49,7 @@ object AppLog {
     private var old: File? = null
     private var header = ""
     private val io = Executors.newSingleThreadExecutor()
+    private val burstDeduper = LogBurstDeduper()
 
     /** Application.onCreate 最先调用；此前的日志只进 logcat。 */
     fun init(context: Context) {
@@ -58,6 +71,7 @@ object AppLog {
 
     fun setLevel(context: Context, l: Level) {
         level = l
+        io.execute { runCatching { burstDeduper.reset() } }
         runCatching {
             context.getSharedPreferences("applog", Context.MODE_PRIVATE)
                 .edit().putString("level", l.name).apply()
@@ -95,31 +109,116 @@ object AppLog {
         if (!force && !need) return
         io.execute {
             runCatching {
-                if (f.length() > MAX_BYTES) old?.let { o -> o.delete(); f.renameTo(o) }
-                val ts = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
-                f.appendText("$ts $lv/$tag: $msg\n")
+                val now = System.currentTimeMillis()
+                // ACTION/E 不折叠（操作时间线、错误逐条保留），但要把进行中的折叠 run 收尾
+                val repeat: LogBurstDeduper.Repeat?
+                val suppressed: Boolean
+                if (lv == 'A' || lv == 'E') {
+                    repeat = burstDeduper.flush()
+                    suppressed = false
+                } else {
+                    val decision = burstDeduper.accept(now, lv, tag, msg)
+                    repeat = decision.first
+                    suppressed = decision.second
+                }
+                repeat?.let { writeRepeat(f, it) }
+                if (!suppressed) writeLine(f, now, lv, tag, msg)
             }
         }
     }
 
+    /** 追加一行日志（滚动检查 + 时间戳），只允许在 [io] 单线程里调用。 */
+    private fun writeLine(f: File, tsMs: Long, lv: Char, tag: String, msg: String) {
+        if (f.length() > MAX_BYTES) old?.let { o -> o.delete(); f.renameTo(o) }
+        f.appendText("${tsText(tsMs)} $lv/$tag: $msg\n")
+    }
+
+    /** 连续重复 run 的收尾说明（首条已正常落盘，这里只补"还重复了多少次"与时间范围）。 */
+    private fun writeRepeat(f: File, r: LogBurstDeduper.Repeat) {
+        if (f.length() > MAX_BYTES) old?.let { o -> o.delete(); f.renameTo(o) }
+        f.appendText(
+            "${tsText(r.lastTs)} ${r.level}/${r.tag}: " +
+                "【上一条相同日志连续重复 ${r.count - 1} 次（${tsText(r.firstTs)} ~ ${tsText(r.lastTs)}），已合并】\n"
+        )
+    }
+
+    private fun tsText(tsMs: Long): String =
+        SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(Date(tsMs))
+
     /**
-     * 导出为 Markdown：标题 + 设备/版本信息 + 导出时间与档位 + 日志代码块（```log 围栏）。
-     * 结构化后对模型/渲染都更友好；无日志返回空串（调用方按空给"暂无日志"）。
+     * 导出为 Markdown（完整原文）：标题 + 设备/版本信息 + 导出时间/区间 + 日志代码块（```log 围栏）。
+     * 排障第一手证据，不做任何压缩；无日志返回空串（调用方按空给"暂无日志"）。
      */
     fun exportText(): String = runCatching {
-        val body = listOfNotNull(old?.takeIf { it.exists() }, file?.takeIf { it.exists() })
-            .joinToString("") { it.readText() }
+        val body = exportBody()
         if (body.isEmpty()) return@runCatching ""
         val exported = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-        val lv = when (level) { Level.OFF -> "关闭"; Level.ERR -> "仅错误"; Level.ALL -> "开启" }
-        "# 免打扰课表导出日志\n\n- $header\n- 导出: $exported | 日志档位: $lv\n\n```log\n$body```\n"
+        val lv = levelLabel()
+        "# 免打扰课表导出日志\n\n- $header\n- 导出: $exported | 日志档位: $lv\n" +
+            rangeLine(body) + "- 说明: 完整原始日志（未压缩；old + 当前两段拼接）\n\n```log\n$body```\n"
     }.getOrDefault("")
+
+    /**
+     * 导出为 Markdown（精简摘要）：操作日志/异常逐条保留，其余按「天 + 消息模板」聚合，
+     * 保留次数与首末时间（见 [LogDigest]）。用于体积敏感/需要快速通读的场景，完整排障仍用 [exportText]。
+     */
+    fun exportDigestText(): String = runCatching {
+        val body = exportBody()
+        if (body.isEmpty()) return@runCatching ""
+        val digest = LogDigest.summarize(body)
+        if (digest.isBlank()) return@runCatching ""
+        val exported = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val lv = levelLabel()
+        val bodyLines = body.count { it == '\n' }
+        val digestLines = digest.count { it == '\n' }
+        "# 免打扰课表导出日志（精简摘要）\n\n- $header\n- 导出: $exported | 日志档位: $lv\n" +
+            rangeLine(body) +
+            "- 原始: $bodyLines 行 / ${body.toByteArray().size} B → 精简: $digestLines 行\n" +
+            "- 说明: 操作/异常逐条保留；同类系统日志按天聚合（保留次数与首末时间）；完整原文请用「导出日志」。\n\n" +
+            "```text\n$digest```\n"
+    }.getOrDefault("")
+
+    /**
+     * 取导出正文前先冲掉"连续重复折叠"的待写统计，并在同一写线程里读取 old+当前两文件：
+     * 避免与滚动 rename / 异步落盘并发导致漏行或重复。
+     * 写线程异常/超时则退回直接读——日志系统不能反过来卡住导出。
+     */
+    private fun exportBody(): String {
+        val viaWriter = runCatching {
+            io.submit<String> {
+                flushPendingLocked()
+                readBodyLocked()
+            }.get(5, TimeUnit.SECONDS)
+        }.getOrNull()
+        if (viaWriter != null) return viaWriter
+        return runCatching { readBodyLocked() }.getOrDefault("")
+    }
+
+    private fun flushPendingLocked() {
+        burstDeduper.flush()?.let { r -> file?.let { writeRepeat(it, r) } }
+    }
+
+    private fun readBodyLocked(): String =
+        listOfNotNull(old?.takeIf { it.exists() }, file?.takeIf { it.exists() })
+            .joinToString("") { it.readText() }
+
+    private fun levelLabel(): String = when (level) {
+        Level.OFF -> "关闭"
+        Level.ERR -> "仅错误"
+        Level.ALL -> "开启"
+    }
+
+    /** 导出头部补「日志区间」：logcat 时间戳没有年份，跨段/滚动后靠这行快速定位现场范围。 */
+    private fun rangeLine(body: String): String {
+        val (first, last) = LogDigest.firstLastTimestamps(body) ?: return ""
+        return "- 日志区间: $first ~ $last\n"
+    }
 
     fun sizeBytes(): Long = runCatching {
         (old?.takeIf { it.exists() }?.length() ?: 0L) + (file?.takeIf { it.exists() }?.length() ?: 0L)
     }.getOrDefault(0L)
 
     fun clear() {
-        io.execute { runCatching { old?.delete(); file?.delete() } }
+        io.execute { runCatching { burstDeduper.reset(); old?.delete(); file?.delete() } }
     }
 }

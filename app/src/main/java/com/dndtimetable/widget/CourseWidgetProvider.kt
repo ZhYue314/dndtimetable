@@ -24,8 +24,12 @@ import com.dndtimetable.system.AppLog
 import com.dndtimetable.system.DevClock
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -48,7 +52,7 @@ class CourseWidgetProvider : AppWidgetProvider() {
         CoroutineScope(Dispatchers.IO).launch {
             runCatching { ScheduleHelper.scheduleNext(context.applicationContext) }
         }
-        ids.forEach { updateWidget(context, manager, it) }
+        requestRender(context, ids.toList())
     }
 
     override fun onEnabled(context: Context) {
@@ -58,10 +62,19 @@ class CourseWidgetProvider : AppWidgetProvider() {
     override fun onAppWidgetOptionsChanged(
         context: Context, manager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle
     ) {
-        updateWidget(context, manager, appWidgetId)
+        requestRender(context, listOf(appWidgetId))
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        // 删除后清掉指纹与待渲染，避免 id 被系统复用时误判「内容未变」而漏渲染
+        appWidgetIds.forEach {
+            lastFingerprint.remove(it)
+            pendingIds.remove(it)
+        }
     }
 
     companion object {
+        private const val TAG = "dndtimetable"
         private const val CELL_DP = 70     // 每格大约 70dp（含边距）
         private const val CELL_OFFSET = 30 // 系统公式 minSize = 70*格数 - 30
 
@@ -119,32 +132,74 @@ class CourseWidgetProvider : AppWidgetProvider() {
             else -> R.layout.widget_course_row_wide
         }
 
+        private const val MERGE_WINDOW_MS = 80L
+
+        /**
+         * 渲染调度：系统 onUpdate（每 30 分钟）、排程回调、固定小组件、尺寸变化等多路请求先并入待渲染集合，
+         * 合并窗口结束后串行渲染一次；同一 id 内容指纹未变则跳过 updateAppWidget、也不写日志。
+         * 旧实现每次请求都并发 launch 一次渲染并记一条日志（实测 8 天 5,305 条渲染日志、冗余 2,054 次，
+         * 同一 id 单秒最多被渲染 7 次）——既吵，也会让桌面重复刷新。
+         */
+        private val renderScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val pendingIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+        private val drainScheduled = AtomicBoolean(false)
+        private val lastFingerprint = ConcurrentHashMap<Int, String>()
+
         fun updateAll(context: Context) {
-            val manager = AppWidgetManager.getInstance(context)
-            val ids = manager.getAppWidgetIds(ComponentName(context, CourseWidgetProvider::class.java))
-            ids.forEach { updateWidget(context, manager, it) }
+            val app = context.applicationContext
+            val manager = AppWidgetManager.getInstance(app)
+            val ids = manager.getAppWidgetIds(ComponentName(app, CourseWidgetProvider::class.java))
+            requestRender(app, ids.toList())
         }
 
-        private fun updateWidget(context: Context, manager: AppWidgetManager, id: Int) {
-            CoroutineScope(Dispatchers.IO).launch {
-                val opts = manager.getAppWidgetOptions(id)
-                val cw = cellCount(opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 110))
-                val ch = cellCount(opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110))
-                val layoutId = when {
-                    cw == 1 && ch == 1 -> R.layout.widget_small
-                    ch == 1 -> R.layout.widget_row             // n×1 横条
-                    else -> R.layout.widget_large              // 1×n / 2×n / n×m：头部 + 课程列表
-                }
+        private fun requestRender(context: Context, ids: List<Int>) {
+            if (ids.isEmpty()) return
+            ids.forEach { pendingIds.add(it) }
+            if (drainScheduled.compareAndSet(false, true)) {
+                renderScope.launch { drain(context.applicationContext) }
+            }
+        }
 
+        private suspend fun drain(context: Context) {
+            try {
+                delay(MERGE_WINDOW_MS)   // 合并同一事件里的多路刷新请求（如排程 + 通知 + 尺寸变化）
+                val ids = pendingIds.toList()
+                pendingIds.removeAll(ids.toSet())
+                if (ids.isEmpty()) return
+                val manager = AppWidgetManager.getInstance(context)
+                // 4 个小组件实例共用同一份数据：一批只查一次库/一次状态
                 val data = runCatching { loadData(context) }.getOrNull()
                 if (data == null) {
-                    AppLog.d("dndtimetable", "widget 渲染失败 id=$id")
-                    return@launch
+                    ids.forEach { AppLog.d(TAG, "widget 渲染失败 id=$it") }
+                    return
                 }
-                // 详细档留痕：小组件每次渲染的日期与内容（查「第二天小组件显示了什么」用）
-                AppLog.d("dndtimetable", "widget 渲染 id=$id ${data.today} 课程${data.timeline.size}节 hint=${data.hint}")
-                val views = RemoteViews(context.packageName, layoutId)
+                val configKey = context.resources.configuration.hashCode()
+                ids.forEach { renderOne(context, manager, it, data, configKey) }
+            } finally {
+                drainScheduled.set(false)
+                // 渲染期间又有新请求（resize/下一事件）→ 再跑一轮，避免丢更新
+                if (pendingIds.isNotEmpty() && drainScheduled.compareAndSet(false, true)) {
+                    renderScope.launch { drain(context) }
+                }
+            }
+        }
 
+        private fun renderOne(
+            context: Context, manager: AppWidgetManager, id: Int, data: WidgetData, configKey: Int
+        ) {
+            val opts = runCatching { manager.getAppWidgetOptions(id) }.getOrNull()
+            val cw = cellCount(opts?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 110) ?: 110)
+            val ch = cellCount(opts?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110) ?: 110)
+            val layoutId = when {
+                cw == 1 && ch == 1 -> R.layout.widget_small
+                ch == 1 -> R.layout.widget_row             // n×1 横条
+                else -> R.layout.widget_large              // 1×n / 2×n / n×m：头部 + 课程列表
+            }
+            val fingerprint = fingerprint(cw, ch, layoutId, data, configKey)
+            if (lastFingerprint[id] == fingerprint) return   // 内容没变：不重复渲染、不写日志
+
+            val ok = runCatching {
+                val views = RemoteViews(context.packageName, layoutId)
                 when (layoutId) {
                     R.layout.widget_small -> fillSmall(views, data)
                     R.layout.widget_row -> fillRow(views, data)
@@ -153,14 +208,36 @@ class CourseWidgetProvider : AppWidgetProvider() {
                         fillRows(context, views, data, entries = listEntries(cw, ch), rowLayout = rowLayout(cw))
                     }
                 }
-
                 val open = PendingIntent.getActivity(
                     context, 1, Intent(context, MainActivity::class.java),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 views.setOnClickPendingIntent(R.id.widget_root, open)
-                runCatching { manager.updateAppWidget(id, views) }
+                manager.updateAppWidget(id, views)
+            }.isSuccess
+            if (ok) {
+                lastFingerprint[id] = fingerprint
+                // 只在"内容真的变了、真的推给桌面"时留痕：查「第二天小组件显示了什么」依然够用
+                AppLog.d(TAG, "widget 渲染 id=$id ${data.today} 课程${data.timeline.size}节 hint=${data.hint}")
+            } else {
+                AppLog.d(TAG, "widget 渲染失败 id=$id")
             }
+        }
+
+        /** 内容指纹：只含影响桌面显示的数据（不含 nowMs 等每刻都变的量），用于跳过无变化的重复渲染。 */
+        private fun fingerprint(cw: Int, ch: Int, layoutId: Int, data: WidgetData, configKey: Int): String {
+            val sb = StringBuilder(256)
+            sb.append(cw).append('x').append(ch).append('|').append(layoutId).append('|').append(configKey)
+            sb.append('|').append(data.status.silentNow).append('|').append(data.status.nextClock)
+            sb.append('|').append(data.semester?.name).append('|').append(data.today).append('|').append(data.nextDayDate)
+            sb.append('|').append(data.hint)
+            data.timeline.forEach { t ->
+                sb.append('|').append(t.startMin).append(',').append(t.endMin).append(',').append(t.name)
+                    .append(',').append(t.room).append(',').append(t.teacher)
+                    .append(',').append(t.dayOffset).append(',').append(t.isPast)
+                    .append(',').append(data.colorMap[t.name])
+            }
+            return sb.toString()
         }
 
         private suspend fun loadData(context: Context): WidgetData {

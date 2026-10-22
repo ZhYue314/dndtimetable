@@ -62,6 +62,32 @@ class SilentExecutorTest {
         assertEquals(3, DndStateStore.APPLIED_BORROW_DND)
     }
 
+    // --- start() 幂等（同一事件链内重复调用）：多个闹钟/回调前后脚触发时不要重复应用静音 ---
+
+    @Test
+    fun `同一事件链内重复start跳过`() {
+        // 会话已激活、配置相同、3 秒内再次调用 → 跳过重复应用
+        assertTrue(shouldSkipDuplicateStart(sessionActive = true, lastCfgKey = 7, lastStartAtMs = 1_000, nowMs = 2_500, cfgKey = 7))
+    }
+
+    @Test
+    fun `会话未激活时永不跳过`() {
+        // 首次 start：需要完整执行（记录课前状态、应用静音）
+        assertFalse(shouldSkipDuplicateStart(sessionActive = false, lastCfgKey = 7, lastStartAtMs = 1_000, nowMs = 1_100, cfgKey = 7))
+    }
+
+    @Test
+    fun `配置变化时不跳过（课中改静音方式需要立即生效）`() {
+        assertFalse(shouldSkipDuplicateStart(sessionActive = true, lastCfgKey = 7, lastStartAtMs = 1_000, nowMs = 1_100, cfgKey = 3))
+    }
+
+    @Test
+    fun `超过窗口或时钟异常时不跳过（周期性自愈不受影响）`() {
+        // 恰好 3 秒：窗口外，允许重新应用
+        assertFalse(shouldSkipDuplicateStart(sessionActive = true, lastCfgKey = 7, lastStartAtMs = 1_000, nowMs = 4_000, cfgKey = 7))
+        assertFalse(shouldSkipDuplicateStart(sessionActive = true, lastCfgKey = 7, lastStartAtMs = 5_000, nowMs = 1_000, cfgKey = 7))
+    }
+
     // --- 孤儿归零自愈（shouldHealZeroedVolume）：条件必须保守，宁可漏救绝不擅改用户音量 ---
 
     @Test

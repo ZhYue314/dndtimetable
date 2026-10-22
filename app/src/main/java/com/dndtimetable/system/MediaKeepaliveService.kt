@@ -6,6 +6,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
+import android.os.SystemClock
 import com.dndtimetable.MainActivity
 import com.dndtimetable.R
 import com.dndtimetable.notify.StatusNotification
@@ -28,14 +29,26 @@ private const val TAG = "dndtimetable"
  */
 object MediaKeepalive {
 
-    /** 会话激活时拉起前台服务（上课 start() 调用）。 */
+    /** 重复 startForegroundService 的合并窗口：一次上课事件链里多处调用只真正拉起一次服务。 */
+    private const val START_GUARD_MS = 800L
+    private val START_LOCK = Any()
+
+    @Volatile
+    private var lastStartRequestAt = 0L
+
+    /** 会话激活时拉起前台服务（上课 start() 调用）。已在运行/刚拉起时直接返回，避免重复 onStartCommand 与重断言。 */
     suspend fun maybeStart(context: Context) {
         val store = DndStateStore(context)
         if (store.loadFilter() == null || store.isSessionStale()) return
-        runCatching {
-            androidx.core.content.ContextCompat.startForegroundService(
-                context, Intent(context, MediaKeepaliveService::class.java)
-            )
+        synchronized(START_LOCK) {
+            val now = SystemClock.elapsedRealtime()
+            if (MediaKeepaliveService.isRunning || now - lastStartRequestAt < START_GUARD_MS) return
+            val ok = runCatching {
+                androidx.core.content.ContextCompat.startForegroundService(
+                    context, Intent(context, MediaKeepaliveService::class.java)
+                )
+            }.isSuccess
+            if (ok) lastStartRequestAt = now
         }
     }
 
@@ -52,12 +65,14 @@ object MediaKeepalive {
     fun healAfterSwipe(context: Context): Boolean {
         val store = DndStateStore(context)
         if (store.loadFilter() == null || store.isSessionStale()) return false
-        AppLog.w("dndtimetable", "keepalive: 划后台自愈（重断言+重拉服务+1s闹钟）")
+        AppLog.w(TAG, "keepalive: 划后台自愈（重断言+重拉服务+1s闹钟）")
         runCatching { SilentExecutor.reapplyMediaMute(context) }
-        runCatching {
-            androidx.core.content.ContextCompat.startForegroundService(
-                context, Intent(context, MediaKeepaliveService::class.java)
-            )
+        if (!MediaKeepaliveService.isRunning) {
+            runCatching {
+                androidx.core.content.ContextCompat.startForegroundService(
+                    context, Intent(context, MediaKeepaliveService::class.java)
+                )
+            }
         }
         runCatching {
             AlarmScheduler.scheduleQuiet(context, System.currentTimeMillis() + 1000L, AlarmKind.MEDIA_REASSERT)
@@ -75,12 +90,24 @@ object MediaKeepalive {
  */
 class MediaKeepaliveService : Service() {
 
+    companion object {
+        /** 服务是否在运行（进程内标记）：[MediaKeepalive.maybeStart] 据此避免重复 startForegroundService。 */
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        isRunning = true
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val store = DndStateStore(this)
-        AppLog.w(TAG, "keepalive: onStartCommand（系统重启=${intent == null}）")
+        AppLog.d(TAG, "keepalive: onStartCommand（系统重启=${intent == null}）")
         // 会话已结束（下课/强停后无会话）→ 自停
         if (store.loadFilter() == null || store.isSessionStale()) {
-            AppLog.w(TAG, "keepalive: 会话已结束，自停")
+            AppLog.d(TAG, "keepalive: 会话已结束，自停")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -121,7 +148,8 @@ class MediaKeepaliveService : Service() {
     }
 
     override fun onDestroy() {
-        AppLog.w(TAG, "keepalive: onDestroy（服务停止）")
+        isRunning = false
+        AppLog.d(TAG, "keepalive: onDestroy（服务停止）")
         super.onDestroy()
     }
 }

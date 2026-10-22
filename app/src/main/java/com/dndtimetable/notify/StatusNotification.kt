@@ -438,7 +438,7 @@ object StatusNotification {
         val text = fill(AppGraph.settings.tplReminder.first(), course, room, time)
         // 与上课中/课间同一通道：常驻卡（不可划掉）
         showCard(context, title, text)
-        AppLog.w("dndtimetable", "提醒已发出（状态卡通道）: $title / $text")
+        AppLog.d("dndtimetable", "提醒已发出（状态卡通道）: $title / $text")
     }
 
     /**
@@ -451,6 +451,6 @@ object StatusNotification {
         runCatching {
             context.getSystemService(NotificationManager::class.java)
                 .notify(NOTIF_ID, buildCardNotification(context, title, text, action))
-        }.onSuccess { AppLog.w("dndtimetable", "状态通知已显示（开发者模拟，按钮=$action）: $title / $text") }
+        }.onSuccess { AppLog.d("dndtimetable", "状态通知已显示（开发者模拟，按钮=$action）: $title / $text") }
     }
 }

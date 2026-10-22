@@ -129,7 +129,7 @@ object ScheduleHelper {
             } else if (sessionActive) {
                 // 会话仍活着（含手动开的）但不在窗口内：HyperOS 上滑清理=强停会取消保活通知并清闹钟，
                 // 强停后只有手动打开 App 才能走到这里——把保活服务与音量监听拉回来（通知/再屏蔽随之恢复）。
-                AppLog.w("dndtimetable", "scheduleNext: 会话存活，重拉保活服务与音量监听")
+                AppLog.d("dndtimetable", "scheduleNext: 会话存活，重拉保活服务与音量监听")
                 MediaKeepalive.maybeStart(context)
                 if (store.loadAppliedMedia()) VolumeWatcher.start(context)
             }

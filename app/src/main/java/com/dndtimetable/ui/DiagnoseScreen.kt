@@ -189,6 +189,10 @@ fun DiagnoseScreen(vm: MainViewModel, onBack: () -> Unit) {
     val logLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
         if (uri != null) vm.exportLog(uri) { logMsg = it; logSize = AppLog.sizeBytes() }
     }
+    // 精简摘要：操作/异常逐条保留，高频系统日志按天聚合（体积约 1/8），与完整日志各自独立导出
+    val logDigestLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        if (uri != null) vm.exportDigestLog(uri) { logMsg = it; logSize = AppLog.sizeBytes() }
+    }
     val exactNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val exactGranted = AlarmScheduler.canScheduleExact(context)
     val notifNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
@@ -280,7 +284,18 @@ fun DiagnoseScreen(vm: MainViewModel, onBack: () -> Unit) {
                 OutlinedButton({
                     if (AppLog.sizeBytes() == 0L) logMsg = "暂无日志"
                     else logLauncher.launch("dndtimetable日志_${DevClock.fileStamp()}.md")
-                }, Modifier.weight(1f)) { Text("导出日志") }
+                }, Modifier.weight(1f)) { Text("导出完整日志") }
+                OutlinedButton({
+                    if (AppLog.sizeBytes() == 0L) logMsg = "暂无日志"
+                    else logDigestLauncher.launch("dndtimetable日志摘要_${DevClock.fileStamp()}.md")
+                }, Modifier.weight(1f)) { Text("导出精简摘要") }
+            }
+            Text(
+                "精简摘要会把同类系统日志按天聚合（保留次数与首末时间），操作/异常照原样保留；" +
+                    "需要精确时间点或发给开发者深挖时请导出完整日志。",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({
                     AppLog.clear(); logSize = 0; logMsg = "日志已清空"
                 }, Modifier.weight(1f)) { Text("清空日志") }

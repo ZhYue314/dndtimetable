@@ -782,10 +782,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 导出调试日志（运行自检页「调试日志」）：old+当前日志拼成文本，写到用户选择的文件。 */
-    fun exportLog(uri: Uri, onResult: (String) -> Unit) = viewModelScope.launch {
-        AppLog.a("导出日志文件")
-        val text = withContext(Dispatchers.IO) { AppLog.exportText() }
+    /** 导出调试日志（完整原文，运行自检页「调试日志」）：old+当前日志拼成文本，写到用户选择的文件。 */
+    fun exportLog(uri: Uri, onResult: (String) -> Unit) = exportLogText(uri, digest = false, onResult)
+
+    /** 导出调试日志（精简摘要，体积约为原文 1/8）：操作/异常逐条保留，其余按天聚合，见 AppLog.exportDigestText。 */
+    fun exportDigestLog(uri: Uri, onResult: (String) -> Unit) = exportLogText(uri, digest = true, onResult)
+
+    private fun exportLogText(uri: Uri, digest: Boolean, onResult: (String) -> Unit) = viewModelScope.launch {
+        AppLog.a(if (digest) "导出精简日志" else "导出日志文件")
+        val text = withContext(Dispatchers.IO) {
+            if (digest) AppLog.exportDigestText() else AppLog.exportText()
+        }
         if (text.isEmpty()) { AppLog.a("导出日志结果 暂无日志"); onResult("暂无日志"); return@launch }
         val ok = withContext(Dispatchers.IO) {
             runCatching {
@@ -794,7 +801,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 } != null
             }.getOrDefault(false)
         }
-        AppLog.a("导出日志结果 ${if (ok) "成功" else "无法写入所选文件"}")
+        AppLog.a("导出日志结果 ${if (ok) "成功" else "无法写入所选文件"}（${if (digest) "精简摘要" else "完整"}）")
         onResult(if (ok) "日志已导出" else "无法写入所选文件")
     }
 

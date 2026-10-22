@@ -1,4 +1,4 @@
-package com.dndtimetable.system
+﻿package com.dndtimetable.system
 
 import com.dndtimetable.system.AppLog
 
@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.SystemClock
 import com.dndtimetable.di.AppGraph
 import com.dndtimetable.scheduling.StatusSource
 import kotlinx.coroutines.CoroutineScope
@@ -84,7 +85,21 @@ internal fun decideEndMediaRestore(appliedMedia: Boolean, newSessionMediaActive:
     appliedMedia && !newSessionMediaActive
 
 /**
- * 媒体屏蔽方式的内存缓存（由 DndTimetableApp 收集设置后写入）：
+ * start() 幂等判断（纯逻辑，可 JVM 单测）：会话已激活、配置相同、同一事件链内重复调用 → 跳过重复应用。
+ * 背景：一次上课往往被多个入口各调一次 start()（NOTICE_CONTENT 通知刷新闹钟与 DND_START 闹钟前后脚、
+ * DND_START 接收器 + scheduleNext 收尾等），旧实现会把「铃声静音 / muteMedia / 保活服务」重复执行
+ * 3~4 遍，打系统 API 的同时刷出十几行重复日志。真正的周期性自愈（间隔数秒后的下一次唤醒）不受影响。
+ */
+internal fun shouldSkipDuplicateStart(
+    sessionActive: Boolean,
+    lastCfgKey: Int,
+    lastStartAtMs: Long,
+    nowMs: Long,
+    cfgKey: Int,
+    windowMs: Long = 3_000L
+): Boolean = sessionActive && lastCfgKey == cfgKey && nowMs - lastStartAtMs in 0 until windowMs
+
+/** 媒体屏蔽方式的内存缓存（由 DndTimetableApp 收集设置后写入）：
  * muteMedia 可能在主线程（AudioDeviceCallback）被调用，不能在那里读 DataStore（会卡主线程）。
  */
 object MediaMuteMode {
@@ -94,6 +109,13 @@ object MediaMuteMode {
 }
 
 object SilentExecutor {
+
+    /** 同一事件链内重复 start() 的合并窗口（NOTICE_CONTENT 与 DND_START 两个闹钟可能只差 1~2 秒）。 */
+    private const val START_DEDUPE_WINDOW_MS = 3_000L
+    private val START_LOCK = Any()
+
+    @Volatile private var lastStartCfgKey = -1
+    @Volatile private var lastStartAtMs = 0L
 
     /**
      * 孤儿归零自愈：曾把媒体音量降零，但会话已结束（end() 未跑完 / 进程被杀 / 强停 / 闹钟丢失）
@@ -115,6 +137,7 @@ object SilentExecutor {
                 return
             }
             AppLog.w("dndtimetable", "自愈：检出孤儿归零（音量 0，守卫 $guardPre），还原课前音量")
+            VolumeWatcher.markSelfOperation(expectedVolume = guardPre)
             audio.setStreamVolume(AudioManager.STREAM_MUSIC, guardPre ?: return, 0)
             store.clearZeroGuard()
         }
@@ -157,6 +180,26 @@ object SilentExecutor {
         val cfg = StatusSource.effectiveDndConfig(context)
         val dnd = DndController(context)
         val store = DndStateStore(context)
+
+        // 幂等：一次上课事件链里多个入口各调一次 start()（NOTICE_CONTENT 通知刷新与 DND_START 闹钟前后脚、
+        // ScheduleReceiver 之后再走 scheduleNext 收尾）——重复应用只会重复打系统 API 并刷十几行重复日志。
+        val cfgKey = (if (cfg.silent) 1 else 0) or (if (cfg.media) 2 else 0) or (if (cfg.filter) 4 else 0)
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val sessionActiveNow = store.loadFilter() != null && !store.isSessionStale()
+        val duplicate = synchronized(START_LOCK) {
+            val dup = shouldSkipDuplicateStart(
+                sessionActiveNow, lastStartCfgKey, lastStartAtMs, nowElapsed, cfgKey, START_DEDUPE_WINDOW_MS
+            )
+            if (!dup) {
+                lastStartCfgKey = cfgKey
+                lastStartAtMs = nowElapsed
+            }
+            dup
+        }
+        if (duplicate) {
+            AppLog.d("dndtimetable", "start: 同一事件链内重复调用（会话已激活/配置未变），跳过重复应用")
+            return
+        }
 
         // 用户本节课已主动关闭（首页按钮）→ 抑制期内不再自动拉起静音，直到本节窗口结束（下一节恢复自动）
         if (isManualSuppressed(store.loadManualSuppressUntil(), System.currentTimeMillis())) {
@@ -253,7 +296,7 @@ object SilentExecutor {
         val store = DndStateStore(context)
         if (!store.loadAppliedMedia()) return
         if (store.isSessionStale()) return   // 跨天残留的旧会话快照：不再补打（应由下一场会话重记）
-        AppLog.w("dndtimetable", "reapplyMediaMute: 按路由重断言媒体音")
+        AppLog.d("dndtimetable", "reapplyMediaMute: 按路由重断言媒体音")
         // 任何重断言路径都确保音量监听在会话内生效（进程重启/服务自愈后事件回调不丢）
         VolumeWatcher.start(context)
         muteMedia(context, store)
@@ -280,30 +323,34 @@ object SilentExecutor {
         val devs = runCatching {
             audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }.joinToString(",")
         }.getOrDefault("?")
-        AppLog.w("dndtimetable", "muteMedia: 输出设备=$devs")
+        AppLog.d("dndtimetable", "muteMedia: 输出设备=$devs")
         if (hasHearingDevice(context)) {
+            VolumeWatcher.markSelfOperation(expectedMuted = false)
             runCatching { audio.setStreamMute(AudioManager.STREAM_MUSIC, false) }
             // 曾降零的会话：耳机路径恢复课前音量（仅当前恰为 0 时）；音量已还原 → 清归零守卫
             val pre = store.loadPreMediaVolume()
             if (pre != null && pre > 0 && audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
+                VolumeWatcher.markSelfOperation(expectedVolume = pre)
                 runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, pre, 0) }
                 store.clearZeroGuard()
             }
-            AppLog.w("dndtimetable", "媒体屏蔽：检测到耳机，放行（不静音）")
+            AppLog.d("dndtimetable", "媒体屏蔽：检测到耳机，放行（不静音）")
             return
         }
+        VolumeWatcher.markSelfOperation(expectedMuted = true)
         runCatching { audio.setStreamMute(AudioManager.STREAM_MUSIC, true) }
         if (!MediaMuteMode.forceZeroVolume && audio.isStreamMute(AudioManager.STREAM_MUSIC)) {
-            AppLog.w("dndtimetable", "媒体屏蔽：setStreamMute 生效")
+            AppLog.d("dndtimetable", "媒体屏蔽：setStreamMute 生效")
             return
         }
         // 部分 ROM（华为/荣耀等）setStreamMute 不实现：改用系统音量面板「静音按钮」同款 API。
         // 注意：HyperOS 4 上该 API 会把媒体音量清 0 而非只打静音标记（实测导致耳机也被静音），
         // 故只作为后备，不做首选。
         if (!MediaMuteMode.forceZeroVolume) {
+            VolumeWatcher.markSelfOperation(expectedMuted = true)
             runCatching { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0) }
             if (audio.isStreamMute(AudioManager.STREAM_MUSIC)) {
-                AppLog.w("dndtimetable", "媒体屏蔽：adjustStreamVolume(ADJUST_MUTE) 生效")
+                AppLog.d("dndtimetable", "媒体屏蔽：adjustStreamVolume(ADJUST_MUTE) 生效")
                 return
             }
         }
@@ -312,6 +359,7 @@ object SilentExecutor {
         if (store.loadPreMediaVolume() == null) store.savePreMediaVolume(cur)
         if (cur > 0) store.saveZeroGuard(cur)   // 守卫只在"确实降了非零音量"时写，音量本就是 0 时无需自愈
         store.saveMediaZeroed(true)
+        VolumeWatcher.markSelfOperation(expectedVolume = 0)
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
         AppLog.w(
             "dndtimetable",
@@ -344,16 +392,18 @@ object SilentExecutor {
     private fun restoreMedia(context: Context, preMediaVol: Int?) {
         val audio = context.getSystemService(AudioManager::class.java)
         for (i in 0 until 4) {
+            VolumeWatcher.markSelfOperation(expectedMuted = false)
             runCatching { audio.setStreamMute(AudioManager.STREAM_MUSIC, false) }
             if (!audio.isStreamMute(AudioManager.STREAM_MUSIC)) break
             Thread.sleep(250)
         }
         preMediaVol?.let { v ->
+            VolumeWatcher.markSelfOperation(expectedVolume = v)
             runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0) }
             // 音量已按课前值还原 → 归零守卫使命完成（保留会让下次唤醒误判"孤儿归零"）
             runCatching { DndStateStore(context).clearZeroGuard() }
         }
-        AppLog.w(
+        AppLog.d(
             "dndtimetable",
             "restoreMedia: mute=${audio.isStreamMute(AudioManager.STREAM_MUSIC)} vol=${audio.getStreamVolume(AudioManager.STREAM_MUSIC)} pre=$preMediaVol"
         )
@@ -374,10 +424,12 @@ object SilentExecutor {
             val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
             val vol = (max * pct / 100f).roundToInt()
             runCatching {
+                VolumeWatcher.markSelfOperation(expectedMuted = false)
                 audio.setStreamMute(AudioManager.STREAM_MUSIC, false)
+                VolumeWatcher.markSelfOperation(expectedVolume = vol)
                 audio.setStreamVolume(AudioManager.STREAM_MUSIC, vol, 0)
             }
-            AppLog.w(
+            AppLog.d(
                 "dndtimetable",
                 "下课媒体音量：目标 $pct%（$vol/$max）→ 读回 mute=${audio.isStreamMute(AudioManager.STREAM_MUSIC)} vol=${audio.getStreamVolume(AudioManager.STREAM_MUSIC)}"
             )
@@ -457,9 +509,11 @@ object SilentExecutor {
                     if (afterPct != null) {                        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                         val want = (max * afterPct / 100f).roundToInt()
                         if (audio.isStreamMute(AudioManager.STREAM_MUSIC) || audio.getStreamVolume(AudioManager.STREAM_MUSIC) != want) {
-                            AppLog.w("dndtimetable", "end: 维持课后指定音量（第${round}轮）$afterPct% → $want")
+                            AppLog.d("dndtimetable", "end: 维持课后指定音量（第${round}轮）$afterPct% → $want")
                             runCatching {
+                                VolumeWatcher.markSelfOperation(expectedMuted = false)
                                 audio.setStreamMute(AudioManager.STREAM_MUSIC, false)
+                                VolumeWatcher.markSelfOperation(expectedVolume = want)
                                 audio.setStreamVolume(AudioManager.STREAM_MUSIC, want, 0)
                             }
                         } else {
@@ -487,7 +541,7 @@ object SilentExecutor {
     /** 把铃声设为 SILENT：本地 AudioManager（多次读回重试）→ 已有用户手动免打扰则借用 →（可选）免打扰兜底。返回实际采用的机制。 */
     private fun applyRingerSilent(dnd: DndController, allowDndFallback: Boolean): Int {
         if (dnd.setRingerModeLocal(AudioManager.RINGER_MODE_SILENT)) {
-            AppLog.w("dndtimetable", "铃声静音：本地 AudioManager 生效")
+            AppLog.d("dndtimetable", "铃声静音：本地 AudioManager 生效")
             return DndStateStore.APPLIED_LOCAL_RINGER
         }
         // 本地铃声写入失败（部分 ROM 在 DND 状态下主导铃声模式），但已有用户手动免打扰生效：
@@ -512,14 +566,14 @@ object SilentExecutor {
         val store = DndStateStore(context)
         if (store.loadFilter() == null || store.isSessionStale()) return
         if (store.loadAppliedMedia()) {
-            AppLog.w("dndtimetable", "DND 变化：补打媒体静音")
+            AppLog.d("dndtimetable", "DND 变化：补打媒体静音")
             muteMedia(context, store)
         }
         if (store.loadApplied() == DndStateStore.APPLIED_LOCAL_RINGER) {
             CoroutineScope(Dispatchers.IO).launch {
                 delay(500)
                 if (store.loadApplied() == DndStateStore.APPLIED_LOCAL_RINGER) {
-                    AppLog.w("dndtimetable", "DND 变化：补打铃声静音")
+                    AppLog.d("dndtimetable", "DND 变化：补打铃声静音")
                     DndController(context).setRingerModeLocal(AudioManager.RINGER_MODE_SILENT)
                 }
             }

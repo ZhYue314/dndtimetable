@@ -171,7 +171,6 @@ private const val EXTRACT_JS = """(function(){
 @Composable
 fun HomeworkScreen(
     vm: MainViewModel,
-    onBack: () -> Unit,
     onDetailOpenChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -198,6 +197,8 @@ fun HomeworkScreen(
     var detailUrl by remember { mutableStateOf("") }
     var detailLoading by remember { mutableStateOf(false) }
     var detailMenuOpen by remember { mutableStateOf(false) }
+    // 只有用户手动点刷新/重试时才提示成功/失败（自动加载不打扰）
+    var manualRefresh by remember { mutableStateOf(false) }
 
     // 网页里的「拍照/图片/附件」入口：交给系统文件选择器（零权限）
     var fileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
@@ -226,6 +227,10 @@ fun HomeworkScreen(
         }
     }
 
+    fun toast(msg: String) {
+        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
     fun extract(view: WebView, attempt: Int) {
         view.evaluateJavascript(EXTRACT_JS) { raw ->
             val list = HomeworkList.parseJs(raw)
@@ -238,6 +243,10 @@ fun HomeworkScreen(
                 loadFailed = false
                 scope.launch(Dispatchers.IO) { HomeworkCache.save(context, list, now) }
                 AppLog.a("作业 拉取成功 ${list.size} 条")
+                if (manualRefresh) {
+                    manualRefresh = false
+                    toast("已刷新 ${list.size} 项")
+                }
             } else if (attempt < 2) {
                 // 页面可能还没渲染完（SPA/慢网）：延时重试两次
                 view.postDelayed({ extract(view, attempt + 1) }, 700)
@@ -245,14 +254,19 @@ fun HomeworkScreen(
                 loading = false
                 loadFailed = true
                 AppLog.w("dndtimetable", "作业 页面未解析出列表（可能改版或登录失效）")
+                if (manualRefresh) {
+                    manualRefresh = false
+                    toast("刷新失败，请检查网络或登录")
+                }
             }
         }
     }
 
-    fun refresh() {
+    fun refresh(notify: Boolean = false) {
         loading = true
         loadFailed = false
         hashForced = false
+        manualRefresh = notify
         webRef?.reload()
     }
 
@@ -289,6 +303,7 @@ fun HomeworkScreen(
         if (!(raw.startsWith("http://") || raw.startsWith("https://"))) {
             AppLog.w("dndtimetable", "作业详情 raw 不可用，刷新列表后重试")
             refresh()
+            toast("列表数据较旧，请稍后重试")
             return
         }
         AppLog.a("作业 打开详情 ${item.title.take(20)}")
@@ -411,6 +426,10 @@ fun HomeworkScreen(
                     loadFailed = false
                     detailLoading = false
                     AppLog.a("作业 需要登录")
+                    if (manualRefresh) {
+                        manualRefresh = false
+                        toast("登录已过期，请重新登录")
+                    }
                     return
                 }
                 if (!url.contains("chaoxing.com")) return
@@ -473,16 +492,13 @@ fun HomeworkScreen(
 
     val header: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ onBack() }, Modifier.size(40.dp)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
-            }
             Text(
                 "作业",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
             )
-            IconButton({ refresh() }, Modifier.size(40.dp)) {
+            IconButton({ refresh(notify = true) }, Modifier.size(40.dp)) {
                 Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = MaterialTheme.colorScheme.primary)
             }
             Box {
@@ -560,14 +576,18 @@ fun HomeworkScreen(
                     loading = loading,
                     nowMs = nowMs,
                     onToggle = { toggleGroup(it) },
-                    onRefresh = { refresh() },
+                    onRefresh = { refresh(notify = true) },
                     onOpenBrowser = { openInBrowser() },
                     onOpenDetail = { openDetail(it) }
                 )
             }
-            // 同一个 WebView 实例：列表态收成 1dp 仍保持 attach（0dp 在部分 ROM 不渲染），登录/详情态全屏。
+            // 同一个 WebView 实例：列表态收成 1dp 仍保持 attach（0dp 在部分 ROM 不渲染）；登录/详情态全屏。
+            // 详情加载中先隐藏（避免闪一下学习通「我的作业」列表），加载完再显示。
             AndroidView(
                 factory = { ctx -> buildWebView(ctx) },
+                update = { wv ->
+                    wv.visibility = if (detailMode && detailLoading) View.INVISIBLE else View.VISIBLE
+                },
                 onRelease = { wv ->
                     fileChooserCallback?.onReceiveValue(null)
                     fileChooserCallback = null
@@ -576,7 +596,8 @@ fun HomeworkScreen(
                 },
                 modifier = when {
                     detailMode || loginNeeded -> Modifier.fillMaxSize()
-                    else -> Modifier.fillMaxWidth().height(1.dp)
+                    // 放右下角，避免顶部出现一条 1dp 的 WebView 线
+                    else -> Modifier.align(Alignment.BottomStart).size(1.dp)
                 }
             )
         }

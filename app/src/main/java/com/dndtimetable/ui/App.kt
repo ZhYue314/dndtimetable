@@ -419,7 +419,6 @@ fun App(
                 is Screen.WebImport -> WebImportScreen(vm, onBack = { screen = Screen.Courses })
                 is Screen.Homework -> HomeworkScreen(
                     vm,
-                    onBack = { screen = Screen.Home },
                     onDetailOpenChange = { homeworkDetailOpen = it }
                 )
                 is Screen.Guide -> GuideScreen(

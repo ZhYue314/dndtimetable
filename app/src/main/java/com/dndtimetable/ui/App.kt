@@ -1,4 +1,4 @@
-﻿@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package com.dndtimetable.ui
 
@@ -397,7 +397,6 @@ fun App(
                     onGuide = { guideFrom = Screen.Settings; guidePage = 0; screen = Screen.Guide },
                     onBackup = { screen = Screen.Backup },
                     onDiagnose = { screen = Screen.Diagnose },
-                    onHomework = { screen = Screen.Homework },
                     scrollState = settingsScroll
                 )
                 is Screen.DndSettings -> DndSettingsScreen(vm, onBack = { screen = Screen.Settings })

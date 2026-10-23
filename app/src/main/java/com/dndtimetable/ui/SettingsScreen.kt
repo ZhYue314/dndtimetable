@@ -186,7 +186,6 @@ fun SettingsScreen(
     onGuide: () -> Unit,
     onBackup: () -> Unit,
     onDiagnose: () -> Unit,
-    onHomework: () -> Unit,
     scrollState: ScrollState
 ) {
     val schedulingEnabled by vm.schedulingEnabled.collectAsState()
@@ -315,7 +314,6 @@ fun SettingsScreen(
         SettingEntry("备份与恢复", "导出/导入全部课表与设置，换机迁移用", "›") { onBackup() }
         SettingEntry("使用帮助", "新手引导：如何授权、导入课表、设置学期", "›") { onGuide() }
         SettingEntry("通知管理", "上课提醒与课间消息的开关与文案", "›") { onNotifications() }
-        SettingEntry("作业", "学习通作业列表：只读、本机缓存，需在页面内登录一次", "›") { onHomework() }
         SettingEntry("运行自检", "权限、调度、下次触发时间；可模拟上课/恢复", "›") { onDiagnose() }
         SettingEntry("关于 App", "版本、联系作者、分享、权限管理", "›") { onAbout() }
     }

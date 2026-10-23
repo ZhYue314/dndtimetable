@@ -322,23 +322,7 @@ fun CourseGridScreen(
     // 不整页滚动：网格区按剩余高度自适应行高（一屏显示全部节次），仅极矮屏时网格内部滚动。
     // 左右留白从 16dp 收到 8dp：窄屏把宽度让给课程格（更多课程名字符）
     Column(
-        Modifier.fillMaxSize().padding(start = 8.dp, end = 8.dp, top = 4.dp)
-            .pointerInput(Unit) {
-                var accum = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = { accum = 0f },
-                    onDragEnd = {
-                        val from = weekOffset
-                        when {
-                            accum < -100f -> weekOffset = clampWeek(weekOffset + 1)   // 左滑 → 下一周
-                            accum > 100f -> weekOffset = clampWeek(weekOffset - 1)    // 右滑 → 上一周
-                        }
-                        if (weekOffset != from) {
-                            AppLog.a("课表滑动切换周 第${baseWeek + from}周 → 第${baseWeek + weekOffset}周")
-                        }
-                    }
-                ) { change, amount -> change.consume(); accum += amount }
-            },
+        Modifier.fillMaxSize().padding(start = 8.dp, end = 8.dp, top = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         val today = DevClock.today()
@@ -419,7 +403,26 @@ fun CourseGridScreen(
                 }
             )
         }
-        Box(Modifier.fillMaxWidth().weight(1f)) {
+        // 周切换手势只放在网格区域：标题/工具条区域留给全局左右滑切页面
+        Box(
+            Modifier.fillMaxWidth().weight(1f)
+                .pointerInput(Unit) {
+                    var accum = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { accum = 0f },
+                        onDragEnd = {
+                            val from = weekOffset
+                            when {
+                                accum < -100f -> weekOffset = clampWeek(weekOffset + 1)   // 左滑 → 下一周
+                                accum > 100f -> weekOffset = clampWeek(weekOffset - 1)    // 右滑 → 上一周
+                            }
+                            if (weekOffset != from) {
+                                AppLog.a("课表滑动切换周 第${baseWeek + from}周 → 第${baseWeek + weekOffset}周")
+                            }
+                        }
+                    ) { change, amount -> change.consume(); accum += amount }
+                }
+        ) {
             if (semester == null) {
                 gridContent(0)
             } else {

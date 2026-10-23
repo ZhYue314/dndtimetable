@@ -171,7 +171,7 @@ import kotlinx.coroutines.withContext
 
 // ---------------- 首页 ----------------
 @Composable
-fun HomeScreen(vm: MainViewModel, onGotoSemester: () -> Unit, onGotoPermissions: () -> Unit, onGotoCourses: () -> Unit) {
+fun HomeScreen(vm: MainViewModel, onGotoSemester: () -> Unit, onGotoPermissions: () -> Unit, onGotoCourses: () -> Unit, onHomework: () -> Unit) {
     val home by vm.homeStatus.collectAsState()
     val dndOn by vm.dndOn.collectAsState()
     val periods by vm.periods.collectAsState()

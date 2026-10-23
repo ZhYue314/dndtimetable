@@ -54,6 +54,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Assignment
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -187,6 +188,7 @@ sealed class Screen {
     object Backup : Screen()
     object Diagnose : Screen()
     object WebImport : Screen()
+    object Homework : Screen()
     data class CourseEdit(val course: Course?) : Screen()
 }
 
@@ -292,6 +294,7 @@ fun App(
         is Screen.Backup -> androidx.activity.compose.BackHandler { screen = Screen.Settings }
         is Screen.Diagnose -> androidx.activity.compose.BackHandler { screen = Screen.Settings }
         is Screen.WebImport -> androidx.activity.compose.BackHandler { screen = Screen.Courses }
+        is Screen.Homework -> androidx.activity.compose.BackHandler { screen = Screen.Home }
         is Screen.Courses -> androidx.activity.compose.BackHandler { screen = coursesFrom }
         is Screen.Settings -> androidx.activity.compose.BackHandler { screen = Screen.Home }
     is Screen.DndSettings -> androidx.activity.compose.BackHandler { screen = Screen.Settings }
@@ -302,11 +305,13 @@ fun App(
     }
     Scaffold(
         bottomBar = {
-            if (screen is Screen.Home || screen is Screen.Courses || screen is Screen.Settings) {
+            if (screen is Screen.Home || screen is Screen.Homework || screen is Screen.Courses || screen is Screen.Settings) {
                 NavigationBar(
                     modifier = Modifier.height(56.dp),   // 默认 80dp+系统手势条内边距，太高把课表挤小
                     windowInsets = WindowInsets(0, 0, 0, 0)
                 ) {
+                    // 作业在首页左侧：底部导航最左
+                    NavigationBarItem(selected = screen == Screen.Homework, onClick = { screen = Screen.Homework }, icon = { Icon(Icons.AutoMirrored.Rounded.Assignment, null) }, label = { Text("作业") })
                     NavigationBarItem(selected = screen == Screen.Home, onClick = { screen = Screen.Home }, icon = { Icon(Icons.Rounded.Home, null) }, label = { Text("首页") })
                     NavigationBarItem(selected = screen == Screen.Courses, onClick = { screen = Screen.Courses; coursesFrom = Screen.Home }, icon = { Icon(Icons.Rounded.DateRange, null) }, label = { Text("课表") })
                     NavigationBarItem(selected = screen == Screen.Settings, onClick = { screen = Screen.Settings }, icon = { Icon(Icons.Rounded.Settings, null) }, label = { Text("设置") })
@@ -314,9 +319,35 @@ fun App(
             }
         }
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
+        // 顶级页左右滑切换（顺序 = 底部导航：作业 / 首页 / 课表 / 设置）。
+        // 课表页把周日手势限制在网格区域，标题/工具条区域留给这里切页面，避免与「切周」抢手势。
+        val topTabs = listOf<Screen>(Screen.Homework, Screen.Home, Screen.Courses, Screen.Settings)
+        val swipeThreshold = with(LocalDensity.current) { 96.dp.toPx() }
+        val swipeMod = if (screen in topTabs) {
+            Modifier.pointerInput(screen) {
+                var total = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { total = 0f },
+                    onDragEnd = {
+                        if (kotlin.math.abs(total) > swipeThreshold) {
+                            val idx = topTabs.indexOfFirst { it == screen }
+                            val targetIdx = if (total < 0f) idx + 1 else idx - 1   // 左滑→右一页，右滑→左一页
+                            if (idx >= 0 && targetIdx in topTabs.indices) {
+                                val target = topTabs[targetIdx]
+                                AppLog.a("页面滑动切换 ${screenName(screen)} → ${screenName(target)}")
+                                if (target == Screen.Courses) coursesFrom = Screen.Home
+                                screen = target
+                            }
+                        }
+                    }
+                ) { change, amount -> change.consume(); total += amount }
+            }
+        } else {
+            Modifier
+        }
+        Box(Modifier.padding(padding).fillMaxSize().then(swipeMod)) {
             when (val s = screen) {
-                is Screen.Home -> HomeScreen(vm, onGotoSemester = { semesterFrom = Screen.Home; screen = Screen.Semester }, onGotoPermissions = { permissionsFrom = Screen.Home; screen = Screen.Permissions }, onGotoCourses = { coursesFrom = Screen.Home; pendingAddMenu = true; screen = Screen.Courses })
+                is Screen.Home -> HomeScreen(vm, onGotoSemester = { semesterFrom = Screen.Home; screen = Screen.Semester }, onGotoPermissions = { permissionsFrom = Screen.Home; screen = Screen.Permissions }, onGotoCourses = { coursesFrom = Screen.Home; pendingAddMenu = true; screen = Screen.Courses }, onHomework = { screen = Screen.Homework })
                 is Screen.Courses -> CourseGridScreen(
                     vm,
                     onAdd = { screen = Screen.CourseEdit(it) },
@@ -343,6 +374,7 @@ fun App(
                     onGuide = { guideFrom = Screen.Settings; guidePage = 0; screen = Screen.Guide },
                     onBackup = { screen = Screen.Backup },
                     onDiagnose = { screen = Screen.Diagnose },
+                    onHomework = { screen = Screen.Homework },
                     scrollState = settingsScroll
                 )
                 is Screen.DndSettings -> DndSettingsScreen(vm, onBack = { screen = Screen.Settings })
@@ -359,6 +391,7 @@ fun App(
                 is Screen.Backup -> BackupScreen(vm, onBack = { screen = Screen.Settings })
                 is Screen.Diagnose -> DiagnoseScreen(vm, onBack = { screen = Screen.Settings })
                 is Screen.WebImport -> WebImportScreen(vm, onBack = { screen = Screen.Courses })
+                is Screen.Homework -> HomeworkScreen(vm, onBack = { screen = Screen.Settings })
                 is Screen.Guide -> GuideScreen(
                     vm,
                     page = guidePage,

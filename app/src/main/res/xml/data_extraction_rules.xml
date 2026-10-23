@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  系统备份排除项（Android 12+）：学习通/教务网页登录态（WebView Cookie）与作业缓存
+  都只留在本机，不随云备份或换机迁移。
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="app_webview/" />
+        <exclude domain="file" path="homework_cache.json" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="app_webview/" />
+        <exclude domain="file" path="homework_cache.json" />
+    </device-transfer>
+</data-extraction-rules>

@@ -275,43 +275,36 @@ fun WebImportScreen(vm: MainViewModel, onBack: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AppHeader("教务网页导入", onBack)
-        Text("登录教务系统并进入课表页，再点「导入当前页面课表」；仅本机解析，不上传。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedTextField(url, { url = it }, label = { Text("教务系统网址（http/https 均可）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(url, { url = it }, label = { Text("网址") }, singleLine = true, modifier = Modifier.weight(1f))
             Button({
                 val u = url.trim()
                 if (u.isNotBlank()) {
                     vm.setJiaowuUrl(u)
                     webRef?.loadUrl(u)
                 }
-            }, Modifier.weight(1f)) { Text("打开") }
-            OutlinedButton({ extract() }, Modifier.weight(1f)) { Text("导入当前页面课表") }
+            }) { Text("打开") }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("页面空白/布局错乱时：", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button({ extract() }, Modifier.weight(1f)) { Text("导入当前页面课表") }
+            // 页面空白/错乱时切换 UA；窗口紧张，按钮短文案
             TextButton({
                 desktopUa = !desktopUa
                 webRef?.settings?.userAgentString = if (desktopUa) DESKTOP_UA else null
                 webRef?.reload()
-            }) { Text(if (desktopUa) "切换到手机版" else "切换到桌面版", fontSize = 12.sp) }
+            }) { Text(if (desktopUa) "手机版" else "桌面版", fontSize = 12.sp) }
+            // 各校页面结构差异大：抓取结果可一键复制，缺课时粘给作者就能按真实结构适配
+            if (lastGrid.isNotBlank()) TextButton({
+                AppLog.a("教务网页导入 复制抓取结果")
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("dndtimetable webimport", lastGrid))
+                msg = "已复制页面表格文本"
+            }) { Text("复制", fontSize = 12.sp) }
+            if (msg?.startsWith("导入成功") == true) TextButton({ onBack() }) { Text("去课表", fontSize = 12.sp) }
         }
         msg?.let { Text(it, fontSize = 12.sp, color = if (it.startsWith("导入成功")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
-        // 左：排障复制；右：导入成功后去课表（各靠一边，只出现一个时也保持在自己那侧）
-        if (lastGrid.isNotBlank() || msg?.startsWith("导入成功") == true) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                // 各校页面结构差异大：抓取结果可一键复制，缺课时粘给作者就能按真实结构适配
-                if (lastGrid.isNotBlank()) OutlinedButton({
-                    AppLog.a("教务网页导入 复制抓取结果")
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("dndtimetable webimport", lastGrid))
-                    msg = "已复制页面表格文本，发给作者可定位缺课"
-                }) { Text("复制抓取数据（排障）", fontSize = 13.sp) }
-                Spacer(Modifier.weight(1f))
-                if (msg?.startsWith("导入成功") == true) OutlinedButton({ onBack() }) { Text("去课表页查看", fontSize = 13.sp) }
-            }
-        }
         AndroidView(
             factory = { ctx ->
                 android.webkit.WebView(ctx).apply {

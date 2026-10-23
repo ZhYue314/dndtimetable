@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  系统备份排除项（Android 6~11 旧版 full backup）：
+  app_webview/ = WebView Cookie（学习通与教务登录态）；homework_cache.json = 作业缓存。
+-->
+<full-backup-content>
+    <exclude domain="root" path="app_webview/" />
+    <exclude domain="file" path="homework_cache.json" />
+</full-backup-content>

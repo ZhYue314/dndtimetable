@@ -5,8 +5,10 @@ package com.dndtimetable.ui
 import com.dndtimetable.system.AppLog
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.provider.MediaStore
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
@@ -19,6 +21,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -79,6 +82,7 @@ import com.dndtimetable.domain.HomeworkGroup
 import com.dndtimetable.domain.HomeworkItem
 import com.dndtimetable.domain.HomeworkList
 import com.dndtimetable.system.DevClock
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -200,16 +204,36 @@ fun HomeworkScreen(
     // 只有用户手动点刷新/重试时才提示成功/失败（自动加载不打扰）
     var manualRefresh by remember { mutableStateOf(false) }
 
-    // 网页里的「拍照/图片/附件」入口：交给系统文件选择器（零权限）
+    // 网页里的「拍照/图片/附件」入口：给「选择文件 + 拍照」双入口
     var fileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    var pendingCaptureFile by remember { mutableStateOf<File?>(null) }
     val fileChooserLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val cb = fileChooserCallback
         fileChooserCallback = null
+        val captureFile = pendingCaptureFile
+        pendingCaptureFile = null
         if (cb != null) {
-            val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
-            cb.onReceiveValue(uris)
+            val picked = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+            val captureUri = captureFile?.let { f ->
+                runCatching {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                }.getOrNull()
+            }
+            val fromCamera = picked.isNullOrEmpty() &&
+                result.resultCode == Activity.RESULT_OK &&
+                result.data?.data == null &&
+                captureUri != null &&
+                runCatching { captureFile?.length() ?: 0L > 0L }.getOrDefault(false)
+            if (fromCamera) {
+                cb.onReceiveValue(arrayOf(captureUri!!))
+            } else {
+                if (captureFile != null) runCatching { captureFile.delete() }
+                cb.onReceiveValue(picked)
+            }
+        } else if (captureFile != null) {
+            runCatching { captureFile.delete() }
         }
     }
     LaunchedEffect(detailMode) { onDetailOpenChange(detailMode) }
@@ -344,6 +368,15 @@ fun HomeworkScreen(
             refresh()
             return
         }
+        // 网页历史上一页就是列表页：直接回原生列表，不 goBack（避免闪一下「我的作业」）
+        val prevUrl = runCatching {
+            val hist = wv.copyBackForwardList()
+            if (hist != null && hist.currentIndex > 0) hist.getItemAtIndex(hist.currentIndex - 1)?.url else null
+        }.getOrNull()
+        if (!prevUrl.isNullOrBlank() && prevUrl.contains("chaoxing-assignment")) {
+            exitDetail(true)
+            return
+        }
         if (wv.canGoBack()) {
             detailLoading = false   // 允许回到列表页完成后自动退出详情
             wv.goBack()
@@ -385,7 +418,10 @@ fun HomeworkScreen(
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
         webChromeClient = object : WebChromeClient() {
-            /** 作业作答页的「拍照/图片/附件」入口：交给系统选择器。 */
+            /**
+             * 作答页的「拍照」输入默认只会拉起相机；这里改成「选择文件 + 拍照」双入口，
+             * 用户可以直接从相册/文件里选（页面要求多张时也支持多选）。
+             */
             override fun onShowFileChooser(
                 webView: WebView,
                 callback: ValueCallback<Array<Uri>>,
@@ -394,11 +430,32 @@ fun HomeworkScreen(
                 fileChooserCallback?.onReceiveValue(null)
                 fileChooserCallback = callback
                 return try {
-                    val intent = fileChooserParams?.createIntent()
-                        ?: Intent(Intent.ACTION_GET_CONTENT).apply { type = "*/*" }
-                    fileChooserLauncher.launch(intent)
+                    val params = fileChooserParams
+                    val accept = params?.acceptTypes?.firstOrNull { it.isNotBlank() } ?: "*/*"
+                    val mime = accept.takeIf { it.contains("/") } ?: "*/*"
+                    val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = mime
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params?.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                    }
+                    val chooser = Intent.createChooser(pick, null)
+                    if (params?.isCaptureEnabled == true || mime.startsWith("image/")) {
+                        val dir = File(context.cacheDir, "share").apply { mkdirs() }
+                        val f = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+                        pendingCaptureFile = f
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                        val cam = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                            putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(cam))
+                    } else {
+                        pendingCaptureFile = null
+                    }
+                    fileChooserLauncher.launch(chooser)
                     true
                 } catch (e: Throwable) {
+                    pendingCaptureFile = null
                     fileChooserCallback = null
                     callback.onReceiveValue(null)
                     AppLog.w("dndtimetable", "作业 选择文件失败 ${e.javaClass.simpleName}")
@@ -416,6 +473,15 @@ fun HomeworkScreen(
                 val u = request.url.toString()
                 // 页面内只放行 http(s)；intent://、chaoxing:// 等交给系统/忽略，避免跳出本页
                 return !(u.startsWith("http://") || u.startsWith("https://"))
+            }
+
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                // 详情态里导航回列表页：立刻切回原生列表，避免闪一下学习通「我的作业」页面
+                if (detailMode && !detailLoading && url.contains("chaoxing-assignment")) {
+                    detailMode = false
+                    AppLog.a("作业 详情返回列表")
+                    loading = true
+                }
             }
 
             override fun onPageFinished(view: WebView, url: String) {

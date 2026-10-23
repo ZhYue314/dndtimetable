@@ -16,6 +16,9 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -34,6 +37,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -49,6 +53,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -87,6 +92,15 @@ private const val HOMEWORK_URL = "https://mooc1-api.chaoxing.com/work/stu-work#c
 /** 学习通 H5 是移动页：固定手机 Chrome UA（与教务导入的桌面 UA 不同）。 */
 private const val HOMEWORK_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+/**
+ * 学习通作业页的「继续答题」等按钮通过 App 原生桥（processOpenUrl）跳转；
+ * 纯 WebView 里该桥不存在，会点了没反应。这里把桥改写成同窗口导航（只放行 http(s)）。
+ */
+private const val NAV_BRIDGE_JS = """(function(){
+  window.processOpenUrl = function(u){ if(u && /^https?:/i.test(u)) location.href = u; };
+  window.open = function(u){ if(u && /^https?:/i.test(u)) location.href = u; return null; };
+})()"""
 
 /**
  * 从「我的作业」页面提取 4 个字段 + 行内全文（含页面展示的发布日期，用于学期归属判断）。
@@ -155,7 +169,11 @@ private const val EXTRACT_JS = """(function(){
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun HomeworkScreen(vm: MainViewModel, onBack: () -> Unit) {
+fun HomeworkScreen(
+    vm: MainViewModel,
+    onBack: () -> Unit,
+    onDetailOpenChange: (Boolean) -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val courses by vm.courses.collectAsState()
@@ -174,6 +192,29 @@ fun HomeworkScreen(vm: MainViewModel, onBack: () -> Unit) {
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var expandedReady by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
+    // 详情态：复用同一个 WebView 全屏展示学习通官方作业页（信息页/作答页），不改写页面内容
+    var detailMode by remember { mutableStateOf(false) }
+    var detailTitle by remember { mutableStateOf("") }
+    var detailUrl by remember { mutableStateOf("") }
+    var detailLoading by remember { mutableStateOf(false) }
+    var detailMenuOpen by remember { mutableStateOf(false) }
+
+    // 网页里的「拍照/图片/附件」入口：交给系统文件选择器（零权限）
+    var fileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    val fileChooserLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val cb = fileChooserCallback
+        fileChooserCallback = null
+        if (cb != null) {
+            val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+            cb.onReceiveValue(uris)
+        }
+    }
+    LaunchedEffect(detailMode) { onDetailOpenChange(detailMode) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onDetailOpenChange(false) }
+    }
 
     LaunchedEffect(Unit) {
         AppLog.a("作业 打开页面")
@@ -235,6 +276,69 @@ fun HomeworkScreen(vm: MainViewModel, onBack: () -> Unit) {
         })
     }
 
+    /** 详情页用浏览器打开（登录态在浏览器里可能没有，仅兜底）。 */
+    fun openDetailInBrowser() {
+        val u = webRef?.url ?: detailUrl
+        AppLog.a("作业 详情用浏览器打开")
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) }
+    }
+
+    /** 打开学习通官方作业页：直接用列表行缓存的 raw（移动版信息页，可再进作答页）。 */
+    fun openDetail(item: HomeworkItem) {
+        val raw = item.raw.trim()
+        if (!(raw.startsWith("http://") || raw.startsWith("https://"))) {
+            AppLog.w("dndtimetable", "作业详情 raw 不可用，刷新列表后重试")
+            refresh()
+            return
+        }
+        AppLog.a("作业 打开详情 ${item.title.take(20)}")
+        detailTitle = item.title.ifBlank { "作业详情" }
+        detailUrl = raw
+        detailLoading = true
+        detailMode = true
+        hashForced = true   // 详情态禁止「补 hash 回列表」逻辑
+        webRef?.stopLoading()
+        webRef?.loadUrl(raw)
+    }
+
+    /** 退出详情并回列表（reloadList=false 表示当前页面已是列表，不必重复加载）。 */
+    fun exitDetail(reloadList: Boolean = true) {
+        if (!detailMode) return
+        detailMode = false
+        detailLoading = false
+        detailUrl = ""
+        AppLog.a("作业 退出详情")
+        if (reloadList) {
+            loading = true
+            loadFailed = false
+            hashForced = false
+            webRef?.loadUrl(HOMEWORK_URL)
+        }
+    }
+
+    /** 详情内返回：优先走网页历史；已回到列表则退出详情并刷新。 */
+    fun detailBack() {
+        val wv = webRef
+        if (wv == null) {
+            exitDetail(false)
+            return
+        }
+        val u = wv.url.orEmpty()
+        if (u.contains("chaoxing-assignment")) {
+            exitDetail(false)
+            refresh()
+            return
+        }
+        if (wv.canGoBack()) {
+            detailLoading = false   // 允许回到列表页完成后自动退出详情
+            wv.goBack()
+        } else {
+            exitDetail(true)
+        }
+    }
+
+    BackHandler(enabled = detailMode) { detailBack() }
+
     fun toggleGroup(name: String) {
         expanded = if (name in expanded) expanded - name else expanded + name
     }
@@ -265,7 +369,33 @@ fun HomeworkScreen(vm: MainViewModel, onBack: () -> Unit) {
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-        webChromeClient = WebChromeClient()
+        webChromeClient = object : WebChromeClient() {
+            /** 作业作答页的「拍照/图片/附件」入口：交给系统选择器。 */
+            override fun onShowFileChooser(
+                webView: WebView,
+                callback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                fileChooserCallback?.onReceiveValue(null)
+                fileChooserCallback = callback
+                return try {
+                    val intent = fileChooserParams?.createIntent()
+                        ?: Intent(Intent.ACTION_GET_CONTENT).apply { type = "*/*" }
+                    fileChooserLauncher.launch(intent)
+                    true
+                } catch (e: Throwable) {
+                    fileChooserCallback = null
+                    callback.onReceiveValue(null)
+                    AppLog.w("dndtimetable", "作业 选择文件失败 ${e.javaClass.simpleName}")
+                    false
+                }
+            }
+
+            /** 详情页标题跟随后者（列表页标题会覆盖成「作业」，不采用）。 */
+            override fun onReceivedTitle(view: WebView, title: String?) {
+                if (detailMode && !title.isNullOrBlank() && title != "作业") detailTitle = title
+            }
+        }
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val u = request.url.toString()
@@ -279,24 +409,43 @@ fun HomeworkScreen(vm: MainViewModel, onBack: () -> Unit) {
                     loginNeeded = true
                     loading = false
                     loadFailed = false
+                    detailLoading = false
                     AppLog.a("作业 需要登录")
                     return
                 }
-                if (url.contains("chaoxing.com")) {
-                    loginNeeded = false
-                    // 登录回跳的 refer 不带锚点：补一次带 #chaoxing-assignment 的加载再抓
-                    if (!hashForced && !url.contains("chaoxing-assignment")) {
-                        hashForced = true
+                if (!url.contains("chaoxing.com")) return
+                loginNeeded = false
+                if (detailMode) {
+                    if (url.contains("chaoxing-assignment")) {
+                        // 旧列表页迟到的加载完成（刚点开详情时）：忽略，别把详情踢回列表
+                        if (detailLoading) return
+                        // 网页自己回到了列表：退出详情并重新加载列表拿最新状态
+                        detailMode = false
+                        detailLoading = false
+                        AppLog.a("作业 详情返回列表")
+                        loading = true
+                        hashForced = false
                         view.loadUrl(HOMEWORK_URL)
-                        return
+                    } else {
+                        detailLoading = false
+                        // 学习通页面的「继续答题」等按钮走 App 原生桥，改写成同窗口导航
+                        view.evaluateJavascript(NAV_BRIDGE_JS) {}
                     }
-                    extract(view, 0)
+                    return
                 }
+                // 登录回跳的 refer 不带锚点：补一次带 #chaoxing-assignment 的加载再抓
+                if (!hashForced && !url.contains("chaoxing-assignment")) {
+                    hashForced = true
+                    view.loadUrl(HOMEWORK_URL)
+                    return
+                }
+                extract(view, 0)
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
                     loading = false
+                    detailLoading = false
                     loadFailed = true
                     AppLog.w("dndtimetable", "作业 页面加载失败 code=${error.errorCode}")
                 }
@@ -309,6 +458,10 @@ fun HomeworkScreen(vm: MainViewModel, onBack: () -> Unit) {
                 AppLog.w("dndtimetable", "作业 WebView 渲染进程异常退出")
                 loading = false
                 loadFailed = true
+                detailLoading = false
+                detailMode = false
+                fileChooserCallback?.onReceiveValue(null)
+                fileChooserCallback = null
                 view.destroy()
                 webRef = null
                 return true
@@ -355,33 +508,76 @@ fun HomeworkScreen(vm: MainViewModel, onBack: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        if (loginNeeded) {
+    /** 详情态顶栏：返回 + 标题 +（低频）用浏览器打开。 */
+    val detailHeader: @Composable () -> Unit = {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton({ detailBack() }, Modifier.size(40.dp)) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+            }
+            Text(
+                detailTitle.ifBlank { "作业详情" },
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Box {
+                IconButton({ detailMenuOpen = true }, Modifier.size(40.dp)) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "更多")
+                }
+                DropdownMenu(expanded = detailMenuOpen, onDismissRequest = { detailMenuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("用浏览器打开") },
+                        onClick = { detailMenuOpen = false; openDetailInBrowser() }
+                    )
+                }
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().imePadding()) {
+        if (detailMode) {
+            detailHeader()
+            if (detailLoading) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            }
+        } else if (loginNeeded) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 header()
                 Text("请先登录学习通", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
             }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (!detailMode && !loginNeeded) {
+                HomeworkListBody(
+                    header = header,
+                    groups = groups,
+                    expanded = expanded,
+                    loading = loading,
+                    nowMs = nowMs,
+                    onToggle = { toggleGroup(it) },
+                    onRefresh = { refresh() },
+                    onOpenBrowser = { openInBrowser() },
+                    onOpenDetail = { openDetail(it) }
+                )
+            }
+            // 同一个 WebView 实例：列表态收成 1dp 仍保持 attach（0dp 在部分 ROM 不渲染），登录/详情态全屏。
             AndroidView(
                 factory = { ctx -> buildWebView(ctx) },
-                onRelease = { wv -> CookieManager.getInstance().flush(); wv.destroy() },
-                modifier = Modifier.fillMaxWidth().weight(1f)
-            )
-        } else {
-            HomeworkListBody(
-                header = header,
-                groups = groups,
-                expanded = expanded,
-                loading = loading,
-                nowMs = nowMs,
-                onToggle = { toggleGroup(it) },
-                onRefresh = { refresh() },
-                onOpenBrowser = { openInBrowser() }
-            )
-            // 正常态 WebView 收成 1dp 仍保持 attach（0dp 在部分 ROM 不渲染）
-            AndroidView(
-                factory = { ctx -> buildWebView(ctx) },
-                onRelease = { wv -> CookieManager.getInstance().flush(); wv.destroy() },
-                modifier = Modifier.fillMaxWidth().height(1.dp)
+                onRelease = { wv ->
+                    fileChooserCallback?.onReceiveValue(null)
+                    fileChooserCallback = null
+                    CookieManager.getInstance().flush()
+                    wv.destroy()
+                },
+                modifier = when {
+                    detailMode || loginNeeded -> Modifier.fillMaxSize()
+                    else -> Modifier.fillMaxWidth().height(1.dp)
+                }
             )
         }
     }
@@ -420,7 +616,8 @@ private fun HomeworkListBody(
     nowMs: Long,
     onToggle: (String) -> Unit,
     onRefresh: () -> Unit,
-    onOpenBrowser: () -> Unit
+    onOpenBrowser: () -> Unit,
+    onOpenDetail: (HomeworkItem) -> Unit
 ) {
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -463,7 +660,7 @@ private fun HomeworkListBody(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(bottom = 4.dp)
                         ) {
-                            group.items.forEach { HomeworkRow(it, group.bucket, nowMs) }
+                            group.items.forEach { HomeworkRow(it, group.bucket, nowMs, onOpenDetail) }
                         }
                     }
                 }
@@ -491,9 +688,14 @@ private fun HomeworkGroupHeader(group: HomeworkGroup, expanded: Boolean, onToggl
 }
 
 @Composable
-private fun HomeworkRow(item: HomeworkItem, bucket: HomeworkBucket, nowMs: Long) {
+private fun HomeworkRow(
+    item: HomeworkItem,
+    bucket: HomeworkBucket,
+    nowMs: Long,
+    onOpen: (HomeworkItem) -> Unit
+) {
     Card(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth().clickable { onOpen(item) },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {

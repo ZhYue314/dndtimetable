@@ -269,6 +269,8 @@ fun App(
     var pendingAddMenu by remember { mutableStateOf(false) }
     // 使用帮助第四页点卡片：跳到课表页并直接打开对应添加方式（manual/text/excel/web/ai）
     var pendingAddAction by remember { mutableStateOf<String?>(null) }
+    // 作业详情态：全屏 WebView 打开学习通官方作业页时，隐藏悬浮底栏并暂停顶层横滑
+    var homeworkDetailOpen by remember { mutableStateOf(false) }
     // 引导页当前步骤：rememberSaveable——去系统设置授权被杀进程后返回，仍回到离开时那一页
     var guidePage by rememberSaveable { mutableStateOf(0) }
     val settingsScroll = rememberScrollState()   // 设置页滚动位置：跨二级页返回时保持
@@ -305,6 +307,8 @@ fun App(
         }
     }
     LaunchedEffect(Unit) { if (AppGraph.settings.guideSeen.first()) askNotifPermission() }
+    // 离开作业页时复位详情态（防底栏被误藏）
+    LaunchedEffect(screen) { if (screen != Screen.Homework) homeworkDetailOpen = false }
     LaunchedEffect(guidePage) { if (guidePage == 1) askNotifPermission() }
     // 过完引导 = 走到最后一页（第 4 页）：下次启动不再自动弹；中途返回/退出不标记（下次继续弹）。
     // 手动从设置进「使用帮助」也走同一标记，但它本来就是已完成引导才会到达的入口，无副作用。
@@ -340,7 +344,7 @@ fun App(
         // 顶级页左右滑切换（顺序 = 底部导航：作业 / 首页 / 课表 / 设置）。
         // 课表页把周日手势限制在网格区域，标题/工具条区域留给这里切页面，避免与「切周」抢手势。
         val swipeThreshold = with(LocalDensity.current) { 96.dp.toPx() }
-        val swipeMod = if (screen in TopTabs) {
+        val swipeMod = if (screen in TopTabs && !homeworkDetailOpen) {
             Modifier.pointerInput(screen) {
                 var total = 0f
                 detectHorizontalDragGestures(
@@ -413,7 +417,11 @@ fun App(
                 is Screen.Backup -> BackupScreen(vm, onBack = { screen = Screen.Settings })
                 is Screen.Diagnose -> DiagnoseScreen(vm, onBack = { screen = Screen.Settings })
                 is Screen.WebImport -> WebImportScreen(vm, onBack = { screen = Screen.Courses })
-                is Screen.Homework -> HomeworkScreen(vm, onBack = { screen = Screen.Home })
+                is Screen.Homework -> HomeworkScreen(
+                    vm,
+                    onBack = { screen = Screen.Home },
+                    onDetailOpenChange = { homeworkDetailOpen = it }
+                )
                 is Screen.Guide -> GuideScreen(
                     vm,
                     page = guidePage,
@@ -428,7 +436,7 @@ fun App(
                 )
             }
         }
-            if (screen in TopTabs) {
+            if (screen in TopTabs && !homeworkDetailOpen) {
                 // 悬浮底栏：不占整宽、不铺背景，内容从下方滚过
                 FloatingNavBar(
                     selected = screen,

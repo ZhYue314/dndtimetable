@@ -25,6 +25,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -540,6 +542,21 @@ private fun FloatingNavBar(selected: Screen, onSelect: (Screen) -> Unit, modifie
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val itemWidth = maxWidth / TopTabs.size
+            val selectedIndex = TopTabs.indexOf(selected).coerceAtLeast(0)
+            // 选中块单实例：切换 tab 时平滑滑到目标区间（底栏滑动切页也跟着滑）
+            val indicatorOffset by animateDpAsState(
+                targetValue = itemWidth * selectedIndex,
+                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                label = "navIndicator"
+            )
+            // 四边留白一致（各 4dp）：选中块略小于胶囊，且不贴左/右/上/下任何一边
+            Box(
+                Modifier.offset(x = indicatorOffset)
+                    .width(itemWidth)
+                    .fillMaxHeight()
+                    .padding(4.dp)
+                    .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(14.dp))
+            )
             val latest = rememberUpdatedState(selected)
             Row(
                 Modifier.fillMaxSize().pointerInput(itemWidth) {
@@ -562,27 +579,18 @@ private fun FloatingNavBar(selected: Screen, onSelect: (Screen) -> Unit, modifie
                         Modifier.weight(1f).fillMaxHeight().clickable { onSelect(tab) },
                         contentAlignment = Alignment.Center
                     ) {
-                        // 选中块：四等分整段（所在 tab 单元内缩 2dp/4dp），盖住图标 + 文字
-                        Box(
-                            Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 4.dp).background(
-                                if (sel) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-                                RoundedCornerShape(14.dp)
-                            ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    tabIcon(tab), contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                    tint = if (sel) MaterialTheme.colorScheme.onSecondaryContainer
-                                    else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    tabLabel(tab), fontSize = 10.sp,
-                                    color = if (sel) MaterialTheme.colorScheme.onSecondaryContainer
-                                    else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                tabIcon(tab), contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = if (sel) MaterialTheme.colorScheme.onSecondaryContainer
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                tabLabel(tab), fontSize = 10.sp,
+                                color = if (sel) MaterialTheme.colorScheme.onSecondaryContainer
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }

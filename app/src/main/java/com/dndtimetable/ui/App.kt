@@ -31,6 +31,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -100,6 +102,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TimePicker
@@ -338,33 +341,51 @@ fun App(
     Scaffold(
         bottomBar = {
             if (screen in TopTabs) {
-                // 底栏也支持左右滑切换：手指划到哪个 tab 的区间，页面就切到哪个
+                // 悬浮底栏：两侧留白收窄、圆角、阴影、整体抬高到手势条上方；内容不贴边
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val tabWidth = maxWidth / TopTabs.size
+                    val barHPad = 26.dp
+                    val tabWidth = (maxWidth - barHPad * 2) / TopTabs.size
                     val latestScreen = rememberUpdatedState(screen)
-                    NavigationBar(
-                        modifier = Modifier.fillMaxWidth().height(56.dp).pointerInput(tabWidth) {
-                            detectHorizontalDragGestures(
-                                onDragStart = {},
-                                onDragEnd = {}
-                            ) { change, _ ->
-                                val idx = (change.position.x / tabWidth.toPx()).toInt()
-                                    .coerceIn(0, TopTabs.lastIndex)
-                                val target = TopTabs[idx]
-                                if (target != latestScreen.value) {
-                                    AppLog.a("底栏滑动切换 → ${screenName(target)}")
-                                    if (target == Screen.Courses) coursesFrom = Screen.Home
-                                    screen = target
-                                }
-                            }
-                        },
-                        windowInsets = WindowInsets(0, 0, 0, 0)
+                    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .padding(start = barHPad, end = barHPad, top = 6.dp, bottom = navBottom + 10.dp)
                     ) {
-                        // 作业在首页左侧：底部导航最左
-                        NavigationBarItem(selected = screen == Screen.Homework, onClick = { screen = Screen.Homework }, icon = { Icon(Icons.AutoMirrored.Rounded.Assignment, null) }, label = { Text("作业") })
-                        NavigationBarItem(selected = screen == Screen.Home, onClick = { screen = Screen.Home }, icon = { Icon(Icons.Rounded.Home, null) }, label = { Text("首页") })
-                        NavigationBarItem(selected = screen == Screen.Courses, onClick = { screen = Screen.Courses; coursesFrom = Screen.Home }, icon = { Icon(Icons.Rounded.DateRange, null) }, label = { Text("课表") })
-                        NavigationBarItem(selected = screen == Screen.Settings, onClick = { screen = Screen.Settings }, icon = { Icon(Icons.Rounded.Settings, null) }, label = { Text("设置") })
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().height(58.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            tonalElevation = 2.dp,
+                            shadowElevation = 8.dp
+                        ) {
+                            NavigationBar(
+                                modifier = Modifier.fillMaxSize().pointerInput(tabWidth) {
+                                    // 底栏横向滑动切页：手指在哪个 tab 区间就切到哪个
+                                    detectHorizontalDragGestures(
+                                        onDragStart = {},
+                                        onDragEnd = {}
+                                    ) { change, _ ->
+                                        val idx = (change.position.x / tabWidth.toPx()).toInt()
+                                            .coerceIn(0, TopTabs.lastIndex)
+                                        val target = TopTabs[idx]
+                                        if (target != latestScreen.value) {
+                                            AppLog.a("底栏滑动切换 → ${screenName(target)}")
+                                            if (target == Screen.Courses) coursesFrom = Screen.Home
+                                            screen = target
+                                        }
+                                    }
+                                },
+                                containerColor = Color.Transparent,
+                                tonalElevation = 0.dp,
+                                windowInsets = WindowInsets(0, 0, 0, 0)
+                            ) {
+                                // 作业在首页左侧：底部导航最左
+                                NavigationBarItem(selected = screen == Screen.Homework, onClick = { screen = Screen.Homework }, icon = { Icon(Icons.AutoMirrored.Rounded.Assignment, null) }, label = { Text("作业", fontSize = 11.sp) })
+                                NavigationBarItem(selected = screen == Screen.Home, onClick = { screen = Screen.Home }, icon = { Icon(Icons.Rounded.Home, null) }, label = { Text("首页", fontSize = 11.sp) })
+                                NavigationBarItem(selected = screen == Screen.Courses, onClick = { screen = Screen.Courses; coursesFrom = Screen.Home }, icon = { Icon(Icons.Rounded.DateRange, null) }, label = { Text("课表", fontSize = 11.sp) })
+                                NavigationBarItem(selected = screen == Screen.Settings, onClick = { screen = Screen.Settings }, icon = { Icon(Icons.Rounded.Settings, null) }, label = { Text("设置", fontSize = 11.sp) })
+                            }
+                        }
                     }
                 }
             }

@@ -19,9 +19,13 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -192,6 +196,34 @@ sealed class Screen {
     data class CourseEdit(val course: Course?) : Screen()
 }
 
+/** 顶级页顺序 = 底部导航顺序（作业在首页左侧）；切页/滑动方向都按这个顺序。 */
+private val TopTabs: List<Screen> = listOf(Screen.Homework, Screen.Home, Screen.Courses, Screen.Settings)
+
+/**
+ * 页面转场：
+ * - 顶级页之间：按左右顺序横向滑入/滑出（左一页/右一页）；
+ * - 进子页：从右侧推入；子页返回：从左侧轻入、旧页向右退出。
+ */
+private fun screenTransition(initial: Screen, target: Screen): ContentTransform {
+    val i = TopTabs.indexOf(initial)
+    val j = TopTabs.indexOf(target)
+    return when {
+        i >= 0 && j >= 0 -> {
+            val forward = j > i
+            (slideInHorizontally(tween(280)) { w -> if (forward) w else -w } + fadeIn(tween(180))) togetherWith
+                (slideOutHorizontally(tween(280)) { w -> if (forward) -w / 3 else w / 3 } + fadeOut(tween(160)))
+        }
+        i < 0 && j >= 0 -> {
+            (slideInHorizontally(tween(260)) { w -> -w / 4 } + fadeIn(tween(180))) togetherWith
+                (slideOutHorizontally(tween(260)) { w -> w } + fadeOut(tween(160)))
+        }
+        else -> {
+            (slideInHorizontally(tween(260)) { w -> w } + fadeIn(tween(180))) togetherWith
+                (slideOutHorizontally(tween(260)) { w -> -w / 4 } + fadeOut(tween(160)))
+        }
+    }
+}
+
 val dayNames = listOf("一", "二", "三", "四", "五", "六", "日")
 val weekTypeNames = mapOf(WeekType.ALL to "每周", WeekType.ODD to "单周", WeekType.EVEN to "双周")
 /** 与 domain.CourseColors 同款色板（Compose Color 视图）。 */
@@ -305,35 +337,53 @@ fun App(
     }
     Scaffold(
         bottomBar = {
-            if (screen is Screen.Home || screen is Screen.Homework || screen is Screen.Courses || screen is Screen.Settings) {
-                NavigationBar(
-                    modifier = Modifier.height(56.dp),   // 默认 80dp+系统手势条内边距，太高把课表挤小
-                    windowInsets = WindowInsets(0, 0, 0, 0)
-                ) {
-                    // 作业在首页左侧：底部导航最左
-                    NavigationBarItem(selected = screen == Screen.Homework, onClick = { screen = Screen.Homework }, icon = { Icon(Icons.AutoMirrored.Rounded.Assignment, null) }, label = { Text("作业") })
-                    NavigationBarItem(selected = screen == Screen.Home, onClick = { screen = Screen.Home }, icon = { Icon(Icons.Rounded.Home, null) }, label = { Text("首页") })
-                    NavigationBarItem(selected = screen == Screen.Courses, onClick = { screen = Screen.Courses; coursesFrom = Screen.Home }, icon = { Icon(Icons.Rounded.DateRange, null) }, label = { Text("课表") })
-                    NavigationBarItem(selected = screen == Screen.Settings, onClick = { screen = Screen.Settings }, icon = { Icon(Icons.Rounded.Settings, null) }, label = { Text("设置") })
+            if (screen in TopTabs) {
+                // 底栏也支持左右滑切换：手指划到哪个 tab 的区间，页面就切到哪个
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val tabWidth = maxWidth / TopTabs.size
+                    val latestScreen = rememberUpdatedState(screen)
+                    NavigationBar(
+                        modifier = Modifier.fillMaxWidth().height(56.dp).pointerInput(tabWidth) {
+                            detectHorizontalDragGestures(
+                                onDragStart = {},
+                                onDragEnd = {}
+                            ) { change, _ ->
+                                val idx = (change.position.x / tabWidth.toPx()).toInt()
+                                    .coerceIn(0, TopTabs.lastIndex)
+                                val target = TopTabs[idx]
+                                if (target != latestScreen.value) {
+                                    AppLog.a("底栏滑动切换 → ${screenName(target)}")
+                                    if (target == Screen.Courses) coursesFrom = Screen.Home
+                                    screen = target
+                                }
+                            }
+                        },
+                        windowInsets = WindowInsets(0, 0, 0, 0)
+                    ) {
+                        // 作业在首页左侧：底部导航最左
+                        NavigationBarItem(selected = screen == Screen.Homework, onClick = { screen = Screen.Homework }, icon = { Icon(Icons.AutoMirrored.Rounded.Assignment, null) }, label = { Text("作业") })
+                        NavigationBarItem(selected = screen == Screen.Home, onClick = { screen = Screen.Home }, icon = { Icon(Icons.Rounded.Home, null) }, label = { Text("首页") })
+                        NavigationBarItem(selected = screen == Screen.Courses, onClick = { screen = Screen.Courses; coursesFrom = Screen.Home }, icon = { Icon(Icons.Rounded.DateRange, null) }, label = { Text("课表") })
+                        NavigationBarItem(selected = screen == Screen.Settings, onClick = { screen = Screen.Settings }, icon = { Icon(Icons.Rounded.Settings, null) }, label = { Text("设置") })
+                    }
                 }
             }
         }
     ) { padding ->
         // 顶级页左右滑切换（顺序 = 底部导航：作业 / 首页 / 课表 / 设置）。
         // 课表页把周日手势限制在网格区域，标题/工具条区域留给这里切页面，避免与「切周」抢手势。
-        val topTabs = listOf<Screen>(Screen.Homework, Screen.Home, Screen.Courses, Screen.Settings)
         val swipeThreshold = with(LocalDensity.current) { 96.dp.toPx() }
-        val swipeMod = if (screen in topTabs) {
+        val swipeMod = if (screen in TopTabs) {
             Modifier.pointerInput(screen) {
                 var total = 0f
                 detectHorizontalDragGestures(
                     onDragStart = { total = 0f },
                     onDragEnd = {
                         if (kotlin.math.abs(total) > swipeThreshold) {
-                            val idx = topTabs.indexOfFirst { it == screen }
+                            val idx = TopTabs.indexOfFirst { it == screen }
                             val targetIdx = if (total < 0f) idx + 1 else idx - 1   // 左滑→右一页，右滑→左一页
-                            if (idx >= 0 && targetIdx in topTabs.indices) {
-                                val target = topTabs[targetIdx]
+                            if (idx >= 0 && targetIdx in TopTabs.indices) {
+                                val target = TopTabs[targetIdx]
                                 AppLog.a("页面滑动切换 ${screenName(screen)} → ${screenName(target)}")
                                 if (target == Screen.Courses) coursesFrom = Screen.Home
                                 screen = target
@@ -345,8 +395,13 @@ fun App(
         } else {
             Modifier
         }
-        Box(Modifier.padding(padding).fillMaxSize().then(swipeMod)) {
-            when (val s = screen) {
+        AnimatedContent(
+            targetState = screen,
+            transitionSpec = { screenTransition(initialState, targetState) },
+            modifier = Modifier.padding(padding).fillMaxSize().then(swipeMod),
+            label = "screen"
+        ) { s ->
+            when (s) {
                 is Screen.Home -> HomeScreen(vm, onGotoSemester = { semesterFrom = Screen.Home; screen = Screen.Semester }, onGotoPermissions = { permissionsFrom = Screen.Home; screen = Screen.Permissions }, onGotoCourses = { coursesFrom = Screen.Home; pendingAddMenu = true; screen = Screen.Courses }, onHomework = { screen = Screen.Homework })
                 is Screen.Courses -> CourseGridScreen(
                     vm,
@@ -391,7 +446,7 @@ fun App(
                 is Screen.Backup -> BackupScreen(vm, onBack = { screen = Screen.Settings })
                 is Screen.Diagnose -> DiagnoseScreen(vm, onBack = { screen = Screen.Settings })
                 is Screen.WebImport -> WebImportScreen(vm, onBack = { screen = Screen.Courses })
-                is Screen.Homework -> HomeworkScreen(vm, onBack = { screen = Screen.Settings })
+                is Screen.Homework -> HomeworkScreen(vm, onBack = { screen = Screen.Home })
                 is Screen.Guide -> GuideScreen(
                     vm,
                     page = guidePage,

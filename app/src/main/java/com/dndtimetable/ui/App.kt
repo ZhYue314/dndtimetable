@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+﻿@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package com.dndtimetable.ui
 
@@ -31,8 +31,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -43,8 +41,8 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -95,8 +93,6 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.MultiChoiceSegmentedButtonRow
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -338,59 +334,7 @@ fun App(
         }
         else -> {}
     }
-    Scaffold(
-        bottomBar = {
-            if (screen in TopTabs) {
-                // 悬浮底栏：两侧留白收窄、圆角、阴影、整体抬高到手势条上方；内容不贴边
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val barHPad = 26.dp
-                    val tabWidth = (maxWidth - barHPad * 2) / TopTabs.size
-                    val latestScreen = rememberUpdatedState(screen)
-                    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                    Box(
-                        Modifier.fillMaxWidth()
-                            .padding(start = barHPad, end = barHPad, top = 6.dp, bottom = navBottom + 10.dp)
-                    ) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth().height(58.dp),
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            tonalElevation = 2.dp,
-                            shadowElevation = 8.dp
-                        ) {
-                            NavigationBar(
-                                modifier = Modifier.fillMaxSize().pointerInput(tabWidth) {
-                                    // 底栏横向滑动切页：手指在哪个 tab 区间就切到哪个
-                                    detectHorizontalDragGestures(
-                                        onDragStart = {},
-                                        onDragEnd = {}
-                                    ) { change, _ ->
-                                        val idx = (change.position.x / tabWidth.toPx()).toInt()
-                                            .coerceIn(0, TopTabs.lastIndex)
-                                        val target = TopTabs[idx]
-                                        if (target != latestScreen.value) {
-                                            AppLog.a("底栏滑动切换 → ${screenName(target)}")
-                                            if (target == Screen.Courses) coursesFrom = Screen.Home
-                                            screen = target
-                                        }
-                                    }
-                                },
-                                containerColor = Color.Transparent,
-                                tonalElevation = 0.dp,
-                                windowInsets = WindowInsets(0, 0, 0, 0)
-                            ) {
-                                // 作业在首页左侧：底部导航最左
-                                NavigationBarItem(selected = screen == Screen.Homework, onClick = { screen = Screen.Homework }, icon = { Icon(Icons.AutoMirrored.Rounded.Assignment, null) }, label = { Text("作业", fontSize = 11.sp) })
-                                NavigationBarItem(selected = screen == Screen.Home, onClick = { screen = Screen.Home }, icon = { Icon(Icons.Rounded.Home, null) }, label = { Text("首页", fontSize = 11.sp) })
-                                NavigationBarItem(selected = screen == Screen.Courses, onClick = { screen = Screen.Courses; coursesFrom = Screen.Home }, icon = { Icon(Icons.Rounded.DateRange, null) }, label = { Text("课表", fontSize = 11.sp) })
-                                NavigationBarItem(selected = screen == Screen.Settings, onClick = { screen = Screen.Settings }, icon = { Icon(Icons.Rounded.Settings, null) }, label = { Text("设置", fontSize = 11.sp) })
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    ) { padding ->
+    Scaffold { padding ->
         // 顶级页左右滑切换（顺序 = 底部导航：作业 / 首页 / 课表 / 设置）。
         // 课表页把周日手势限制在网格区域，标题/工具条区域留给这里切页面，避免与「切周」抢手势。
         val swipeThreshold = with(LocalDensity.current) { 96.dp.toPx() }
@@ -416,12 +360,14 @@ fun App(
         } else {
             Modifier
         }
-        AnimatedContent(
-            targetState = screen,
-            transitionSpec = { screenTransition(initialState, targetState) },
-            modifier = Modifier.padding(padding).fillMaxSize().then(swipeMod),
-            label = "screen"
-        ) { s ->
+        val navBottomPad = if (screen in TopTabs) 84.dp else 0.dp
+        Box(Modifier.padding(padding).fillMaxSize()) {
+            AnimatedContent(
+                targetState = screen,
+                transitionSpec = { screenTransition(initialState, targetState) },
+                modifier = Modifier.fillMaxSize().padding(bottom = navBottomPad).then(swipeMod),
+                label = "screen"
+            ) { s ->
             when (s) {
                 is Screen.Home -> HomeScreen(vm, onGotoSemester = { semesterFrom = Screen.Home; screen = Screen.Semester }, onGotoPermissions = { permissionsFrom = Screen.Home; screen = Screen.Permissions }, onGotoCourses = { coursesFrom = Screen.Home; pendingAddMenu = true; screen = Screen.Courses }, onHomework = { screen = Screen.Homework })
                 is Screen.Courses -> CourseGridScreen(
@@ -479,6 +425,20 @@ fun App(
                     onAddCourses = { coursesFrom = Screen.Guide; pendingAddMenu = true; screen = Screen.Courses },
                     // 第四页五张卡片：跳课表页并直接进入对应添加方式
                     onPickAction = { act -> coursesFrom = Screen.Guide; pendingAddAction = act; screen = Screen.Courses }
+                )
+            }
+        }
+            if (screen in TopTabs) {
+                // 悬浮底栏：不占整宽、不铺背景，内容从下方滚过
+                FloatingNavBar(
+                    selected = screen,
+                    onSelect = { target ->
+                        if (target != screen) AppLog.a("底栏切换 → ${screenName(target)}")
+                        if (target == Screen.Courses) coursesFrom = Screen.Home
+                        screen = target
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                        .padding(start = 26.dp, end = 26.dp, bottom = 20.dp)
                 )
             }
         }
@@ -567,4 +527,81 @@ fun App(
             dismissButton = { TextButton({ CrashLog.clear(appContext); crashText = null }) { Text("关闭") } }
         )
     }
+}
+
+/** 悬浮底部导航：胶囊 + 项目同款 14dp 圆角方形选中块（覆盖图标与文字）。 */
+@Composable
+private fun FloatingNavBar(selected: Screen, onSelect: (Screen) -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.fillMaxWidth().height(58.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 2.dp,
+        shadowElevation = 8.dp
+    ) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val itemWidth = maxWidth / TopTabs.size
+            val latest = rememberUpdatedState(selected)
+            Row(
+                Modifier.fillMaxSize().pointerInput(itemWidth) {
+                    // 底栏横向滑动切页：手指在哪个 tab 区间就切到哪个
+                    detectHorizontalDragGestures(
+                        onDragStart = {},
+                        onDragEnd = {}
+                    ) { change, _ ->
+                        val idx = (change.position.x / itemWidth.toPx()).toInt()
+                            .coerceIn(0, TopTabs.lastIndex)
+                        val target = TopTabs[idx]
+                        if (target != latest.value) onSelect(target)
+                    }
+                },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TopTabs.forEach { tab ->
+                    val sel = tab == selected
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight().clickable { onSelect(tab) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        // 选中块：52dp 圆角方形（略小于胶囊高 58dp），盖住图标 + 文字
+                        Box(
+                            Modifier.size(52.dp).background(
+                                if (sel) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                RoundedCornerShape(14.dp)
+                            ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    tabIcon(tab), contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = if (sel) MaterialTheme.colorScheme.onSecondaryContainer
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    tabLabel(tab), fontSize = 10.sp,
+                                    color = if (sel) MaterialTheme.colorScheme.onSecondaryContainer
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun tabLabel(tab: Screen): String = when (tab) {
+    Screen.Homework -> "作业"
+    Screen.Home -> "首页"
+    Screen.Courses -> "课表"
+    else -> "设置"
+}
+
+private fun tabIcon(tab: Screen): ImageVector = when (tab) {
+    Screen.Homework -> Icons.AutoMirrored.Rounded.Assignment
+    Screen.Home -> Icons.Rounded.Home
+    Screen.Courses -> Icons.Rounded.DateRange
+    else -> Icons.Rounded.Settings
 }

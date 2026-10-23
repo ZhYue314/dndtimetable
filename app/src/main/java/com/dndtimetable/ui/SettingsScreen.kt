@@ -198,7 +198,7 @@ fun SettingsScreen(
     var showQuick by remember { mutableStateOf(false) }
     var showPeriods by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize().verticalScroll(scrollState).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(scrollState).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
         Card(Modifier.fillMaxWidth()) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {

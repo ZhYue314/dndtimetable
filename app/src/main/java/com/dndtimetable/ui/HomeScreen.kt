@@ -181,7 +181,7 @@ fun HomeScreen(vm: MainViewModel, onGotoSemester: () -> Unit, onGotoPermissions:
     var nowMs by remember { mutableStateOf(DevClock.nowMs()) }
 
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("免打扰课表", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             // 数据未就绪时整页留白，避免"下次：—/课程列表空/未添加课表"等空状态整块闪入再被真实数据覆盖
             if (home.loaded) {
@@ -245,7 +245,7 @@ fun HomeScreen(vm: MainViewModel, onGotoSemester: () -> Unit, onGotoPermissions:
             }
         }
 
-        FloatingActionButton(onClick = { vm.toggleDndNow(); nowMs = DevClock.nowMs() }, modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp)) {
+        FloatingActionButton(onClick = { vm.toggleDndNow(); nowMs = DevClock.nowMs() }, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 96.dp)) {
             Icon(if (dndOn) Icons.Rounded.Notifications else Icons.Rounded.NotificationsOff, contentDescription = null)
         }
     }

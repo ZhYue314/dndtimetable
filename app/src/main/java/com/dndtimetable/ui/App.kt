@@ -360,12 +360,11 @@ fun App(
         } else {
             Modifier
         }
-        val navBottomPad = if (screen in TopTabs) 84.dp else 0.dp
         Box(Modifier.padding(padding).fillMaxSize()) {
             AnimatedContent(
                 targetState = screen,
                 transitionSpec = { screenTransition(initialState, targetState) },
-                modifier = Modifier.fillMaxSize().padding(bottom = navBottomPad).then(swipeMod),
+                modifier = Modifier.fillMaxSize().then(swipeMod),
                 label = "screen"
             ) { s ->
             when (s) {
@@ -438,7 +437,7 @@ fun App(
                         screen = target
                     },
                     modifier = Modifier.align(Alignment.BottomCenter)
-                        .padding(start = 26.dp, end = 26.dp, bottom = 20.dp)
+                        .padding(start = 40.dp, end = 40.dp, bottom = 20.dp)
                 )
             }
         }
@@ -563,9 +562,9 @@ private fun FloatingNavBar(selected: Screen, onSelect: (Screen) -> Unit, modifie
                         Modifier.weight(1f).fillMaxHeight().clickable { onSelect(tab) },
                         contentAlignment = Alignment.Center
                     ) {
-                        // 选中块：52dp 圆角方形（略小于胶囊高 58dp），盖住图标 + 文字
+                        // 选中块：四等分整段（所在 tab 单元内缩 2dp/4dp），盖住图标 + 文字
                         Box(
-                            Modifier.size(52.dp).background(
+                            Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 4.dp).background(
                                 if (sel) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
                                 RoundedCornerShape(14.dp)
                             ),

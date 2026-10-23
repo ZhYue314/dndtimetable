@@ -405,7 +405,7 @@ fun CourseGridScreen(
         }
         // 周切换手势只放在网格区域：标题/工具条区域留给全局左右滑切页面
         Box(
-            Modifier.fillMaxWidth().weight(1f)
+            Modifier.fillMaxWidth().weight(1f).padding(bottom = 84.dp)
                 .pointerInput(Unit) {
                     var accum = 0f
                     detectHorizontalDragGestures(

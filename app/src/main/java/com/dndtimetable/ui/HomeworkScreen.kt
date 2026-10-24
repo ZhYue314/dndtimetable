@@ -7,10 +7,14 @@ import com.dndtimetable.system.AppLog
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.MediaStore
+import android.util.Base64
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -82,6 +86,7 @@ import com.dndtimetable.domain.HomeworkGroup
 import com.dndtimetable.domain.HomeworkItem
 import com.dndtimetable.domain.HomeworkList
 import com.dndtimetable.system.DevClock
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -89,6 +94,7 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 // ---------------- 学习通作业（只读） ----------------
 private const val HOMEWORK_URL = "https://mooc1-api.chaoxing.com/work/stu-work#chaoxing-assignment"
@@ -98,12 +104,396 @@ private const val HOMEWORK_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
 /**
- * 学习通作业页的「继续答题」等按钮通过 App 原生桥（processOpenUrl）跳转；
- * 纯 WebView 里该桥不存在，会点了没反应。这里把桥改写成同窗口导航（只放行 http(s)）。
+ * 学习通作业详情页（信息页 / 作答页）注入脚本，两个作用：
+ *
+ * 1. **导航桥**：「继续答题」等按钮调用 App 原生 `processOpenUrl`，纯 WebView 里是 no-op；
+ *    这里改写成同窗口导航（只放行 http(s)）。
+ * 2. **选图/附件桥**：作答页的相机按钮走学习通 App 的 JS Bridge（`jsBridge.postNotification` /
+ *    `AppUtils.selectImages` / `AppUtils.openResourceMgr`），纯 WebView 里同样 no-op，所以
+ *    点了没反应。这里把这些调用接到 App 自己的「文件 + 拍照」系统选择器；选完把图片按页面
+ *    回调可能需要的格式回传（dataURL 兜底）。只回传用户自己选的图，不代答、不代提交。
  */
-private const val NAV_BRIDGE_JS = """(function(){
+private const val DETAIL_BRIDGE_JS = """(function(){
+  var D = window.__dndBridge = window.__dndBridge || {};
+  // ---- 1. 导航桥 ----
   window.processOpenUrl = function(u){ if(u && /^https?:/i.test(u)) location.href = u; };
   window.open = function(u){ if(u && /^https?:/i.test(u)) location.href = u; return null; };
+  if (D.ready) { try { D.patch(); } catch(e){} return; }
+  D.ready = true;
+  D.busy = false;
+  D.lastReq = null;
+  D.curReq = null;
+  D.imageCb = null;
+  D.cbSrc = '';
+  D.chooserAt = 0;
+  D.fileInputAt = 0;
+  D.seen = {};
+  D.attempts = null;
+  D.attemptIndex = 0;
+
+  function log(s){ try { window.DndBridge.log(String(s).slice(0, 400)); } catch(e){} }
+  function toast(s){ try { window.DndBridge.toast(String(s).slice(0, 60)); } catch(e){} }
+
+  function isImage(name){ return /CHOOSE_IMAGE|TAKE_PHOTO|PICK_IMAGE|CHOOSE_PHOTO|OPEN_CAMERA|GET_PHOTO|SELECT_IMAGE|PHOTO|CAMERA/i.test(String(name || '')); }
+  function isFile(name){ return /FILEINPUTTYPE|CHOOSE_FILE|OPEN_FILE|FILE_MANAGER|PICK_FILE/i.test(String(name || '')); }
+
+  // 记录页面回调源码（下一步若还不对，日志里能直接看到页面要什么字段）
+  function noteCb(name, cb){
+    try {
+      if (typeof cb !== 'function') return;
+      D.cbName = String(name || '');
+      var src = '';
+      try { src = String(cb); } catch(e){ src = ''; }
+      D.cbSrc = (D.cbSrc ? D.cbSrc + '\n' : '') + src;
+      if (D.cbSrc.length > 4000) D.cbSrc = D.cbSrc.slice(-4000);
+      log('回调源码[' + (D.cbName || '-') + '] ' + src.replace(/\s+/g, ' ').slice(0, 320));
+    } catch(e){}
+  }
+
+  // ---- 2. 选图/附件桥 ----
+  D.requestPick = function(name, fileMode){
+    if (D.busy) { log('重复请求已忽略'); return; }
+    D.busy = true;
+    D.lastReq = { name: String(name || ''), fileMode: !!fileMode };
+    log('选图请求 ' + (name || '-') + (fileMode ? ' file' : ' image'));
+    try { window.DndBridge.pickFile(fileMode ? 'file' : 'image'); }
+    catch(e){ D.busy = false; log('原生选择器不可用'); toast('无法打开选择器'); }
+  };
+
+  D.pageSig = function(){
+    var n = 0;
+    try { n += document.body ? document.body.innerHTML.length : 0; } catch(e){}
+    try {
+      var els = document.querySelectorAll('textarea,input');
+      for (var i = 0; i < els.length; i++) n += (els[i].value || '').length;
+      n += document.querySelectorAll('img').length * 1000;
+    } catch(e){}
+    return n;
+  };
+
+  // 从页面回调源码里找它读的字段名（如 res.imageUrl / obj.data.url），回传时把这些字段都塞进去
+  D.srcInfo = function(){
+    var fields = {}, values = {};
+    try {
+      var src = D.cbSrc || '';
+      var m = src.match(/\.[A-Za-z_$][A-Za-z0-9_$]*/g) || [];
+      for (var i = 0; i < m.length; i++) {
+        var k = m[i].slice(1);
+        if (/^(length|slice|split|substring|substr|indexOf|replace|trim|charAt|toLowerCase|toUpperCase|push|join|map|forEach|filter|toString|valueOf|apply|call|toFixed|concat|startsWith|endsWith|includes|json|text|then|catch|append|html|attr|addClass|removeClass|show|hide|val|css|find|click|on|off|prepend|after|before|remove|empty)$/.test(k)) continue;
+        fields[k] = k === 'status' ? true : (k === 'code' || k === 'errno' ? 0 : '');
+      }
+      // 回调里的比较字面量（如 res.code == 200 / data.status === '1'）按真实值回填
+      var re = /(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[['"][A-Za-z_$][A-Za-z0-9_$]*['"]\])\s*(?:===|==|!==|!=)\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|true|false)/g;
+      var mm;
+      while ((mm = re.exec(src)) !== null) {
+        var seg = mm[0];
+        var fk = (seg.match(/[A-Za-z_$][A-Za-z0-9_$]*(?=\s*(?:===|==|!==|!=))/) || [])[0];
+        var cv = mm[1];
+        if (!fk) continue;
+        if (cv === 'true') { values[fk] = true; }
+        else if (cv === 'false') { values[fk] = false; }
+        else if (/^-?\d+(?:\.\d+)?$/.test(cv)) { values[fk] = parseFloat(cv); }
+        else { values[fk] = cv.replace(/^['"]|['"]$/g, ''); }
+      }
+    } catch(e){}
+    return { fields: fields, values: values };
+  };
+
+  D.buildRich = function(url, meta){
+    meta = meta || {};
+    var name = meta.name || 'image.jpg';
+    var mime = meta.mime || 'image/jpeg';
+    var obj = {
+      imageUrl: url, imagePath: url, url: url, path: url, fileUrl: url, filePath: url,
+      src: url, localPath: url, image: url, img: url, previewUrl: url, downloadUrl: url,
+      data: url, value: url,
+      imageUrls: [url], urls: [url], images: [url], imgs: [url], paths: [url], files: [url], list: [url],
+      name: name, fileName: name, originalName: name, origName: name,
+      size: meta.size || 0, type: mime, mime: mime, suffix: 'jpg', ext: 'jpg',
+      base64: meta.base64 || '', imageBase64: meta.base64 || '',
+      status: true, success: true, code: 0, errno: 0, msg: '', message: ''
+    };
+    var info = D.srcInfo();
+    for (var f in info.fields) { if (!(f in obj)) obj[f] = info.fields[f]; }
+    for (var v in info.values) {
+      if (/^(data|url|imageUrl|imagePath|path|fileUrl|filePath|src|localPath)$/.test(v)) continue;
+      obj[v] = info.values[v];
+    }
+    return obj;
+  };
+
+  D.makeHybrid = function(obj, url){
+    var text = JSON.stringify(obj);
+    var s = new String(text);
+    for (var k in obj) { try { s[k] = obj[k]; } catch(e){} }
+    s.forEach = function(fn){ try { [url].forEach(fn); } catch(e){} };
+    s.map = function(fn){ try { return [url].map(fn); } catch(e){ return []; } };
+    s.toJSON = function(){ return obj; };
+    return s;
+  };
+
+  D.callPage = function(value){
+    var req = D.curReq || {};
+    var names = ['CLIENT_CHOOSE_IMAGE_RESULT', 'CLIENT_FILEINPUTTYPE'];
+    if (req.name && names.indexOf(String(req.name) + '_RESULT') < 0) names.unshift(String(req.name) + '_RESULT');
+    var hit = '';
+    var any = false;
+    // 优先走 jsBridge 已注册的回调（页面自己 bind 的）
+    if (window.jsBridge && typeof jsBridge.trigger === 'function') {
+      for (var n = 0; n < names.length; n++) {
+        var nm = names[n];
+        var list = null;
+        try { list = jsBridge.callbackDict ? jsBridge.callbackDict[nm] : null; } catch(e){}
+        if (!list || !list.length) continue;
+        try { jsBridge.trigger(nm, value); any = true; hit = hit || nm; } catch(e) { log('回调异常 ' + nm); }
+      }
+    }
+    // 没有注册回调，再用我们接管时拿到的 callback
+    if (!any && typeof D.imageCb === 'function') {
+      try { D.imageCb(value); hit = 'direct'; } catch(e) { log('直接回调异常'); }
+    }
+    return hit;
+  };
+
+  // 页面回调格式未知：按「字符串/对象/嵌套/数组」多种形态逐个试，页面 DOM 变了就停
+  D.withOk = function(rich){
+    var o = JSON.parse(JSON.stringify(rich));
+    o.code = 200;
+    o.status = 1;
+    o.success = true;
+    o.errno = 0;
+    if (o.data && typeof o.data === 'object') { o.data.code = 200; o.data.status = 1; }
+    return o;
+  };
+
+  D.withDataArray = function(rich, url, meta){
+    var o = JSON.parse(JSON.stringify(rich));
+    var one = { url: url, imageUrl: url, imagePath: url, path: url, name: (meta && meta.name) || 'image.jpg', size: (meta && meta.size) || 0, type: (meta && meta.mime) || 'image/jpeg' };
+    o.data = [one];
+    o.list = [one];
+    return o;
+  };
+
+  D.buildAttempts = function(url, res){
+    var meta = { name: res.name, size: res.size, mime: res.mime };
+    var rich = D.buildRich(url, meta);
+    var nested = JSON.parse(JSON.stringify(rich));
+    nested.data = { url: url, imageUrl: url, imagePath: url, path: url, fileUrl: url, name: meta.name || 'image.jpg', size: meta.size || 0, type: meta.mime || 'image/jpeg' };
+    return [
+      { tag: 'hybrid', value: D.makeHybrid(rich, url) },
+      { tag: 'json', value: JSON.stringify(rich) },
+      { tag: 'object', value: rich },
+      { tag: 'json-nested', value: JSON.stringify(nested) },
+      { tag: 'object-nested', value: nested },
+      { tag: 'json-data-array', value: JSON.stringify(D.withDataArray(rich, url, meta)) },
+      { tag: 'object-data-array', value: D.withDataArray(rich, url, meta) },
+      { tag: 'json-ok', value: JSON.stringify(D.withOk(rich)) },
+      { tag: 'object-ok', value: D.withOk(rich) },
+      { tag: 'url', value: url },
+      { tag: 'array', value: [url] },
+      { tag: 'array-object', value: [{ url: url, imageUrl: url, path: url, name: meta.name || 'image.jpg', size: meta.size || 0 }] }
+    ];
+  };
+
+  D.tryNext = function(){
+    if (!D.attempts || D.attemptIndex >= D.attempts.length) {
+      D.attempts = null;
+      log('全部回传格式均未生效');
+      toast('已选择图片，页面未响应');
+      return;
+    }
+    var item = D.attempts[D.attemptIndex++];
+    var hit = D.callPage(item.value);
+    log('回传尝试 ' + item.tag + (hit ? (' -> ' + hit) : '（页面无回调）'));
+    setTimeout(function(){
+      var changed = Math.abs(D.pageSig() - D.attemptBefore) > 8;
+      if (changed) {
+        D.attempts = null;
+        log('页面已更新，生效格式 ' + item.tag);
+        toast('已插入图片');
+        return;
+      }
+      D.tryNext();
+    }, 500);
+  };
+
+  // 按回调源码猜「它期待什么形态」，优先试最可能的格式，减少无效调用
+  D.orderAttempts = function(list){
+    try {
+      var src = D.cbSrc || '';
+      var jsonFirst = /JSON\.parse/.test(src);
+      var strFirst = /typeof[^;\n]{0,40}['"]string['"]/.test(src);
+      function score(tag){
+        if (strFirst) return tag === 'url' ? 0 : (tag === 'json' ? 1 : (tag === 'hybrid' ? 2 : 3));
+        if (jsonFirst) {
+          if (tag === 'json' || tag.indexOf('json') === 0) return 0;
+          if (tag === 'hybrid') return 1;
+          if (tag.indexOf('object') === 0) return 2;
+          return 3;
+        }
+        if (tag === 'hybrid') return 0;
+        if (tag === 'json') return 1;
+        if (tag === 'object') return 2;
+        return 3;
+      }
+      return list.slice().sort(function(a, b){ return score(a.tag) - score(b.tag); });
+    } catch(e){ return list; }
+  };
+
+  D.onPick = function(jsonStr){
+    D.busy = false;
+    var res = {};
+    try { res = JSON.parse(jsonStr || '{}') || {}; } catch(e){}
+    var url = res.dataUrl || res.url || '';
+    D.curReq = D.lastReq;
+    D.lastReq = null;
+    if (!url) { log('取消选图'); return; }
+    log('选图结果 ' + (res.name || '-') + ' ' + (res.size || 0) + 'B');
+    D.attemptBefore = D.pageSig();
+    D.attemptIndex = 0;
+    D.attempts = D.orderAttempts(D.buildAttempts(url, res));
+    D.tryNext();
+  };
+
+  D.onNative = function(name, info){
+    try {
+      if (isImage(name) || isFile(name)) { D.requestPick(name, isFile(name) && !isImage(name)); return; }
+      if (/OPEN_URL|OPENURL/i.test(String(name || ''))) {
+        var u = info && (info.url || info.webUrl);
+        if (u && /^https?:/i.test(u)) location.href = u;
+      }
+    } catch(e){}
+  };
+
+  D.patch = function(){
+    // 记录页面注册的图片回调（同时不影响原逻辑）
+    try {
+      if (window.jsBridge && typeof jsBridge.bind === 'function' && !jsBridge.__dndBindPatched) {
+        var origBind = jsBridge.bind;
+        jsBridge.bind = function(cbName, cb){
+          try { if (/CHOOSE_IMAGE_RESULT|IMAGE_RESULT|FILEINPUTTYPE|SELECT_RES/i.test(String(cbName || ''))) noteCb(cbName, cb); } catch(e){}
+          return origBind.apply(jsBridge, arguments);
+        };
+        jsBridge.__dndBindPatched = true;
+      }
+      // 页面可能在注入前就 bind 好了图片回调：把已有回调的源码也记下来
+      if (!D.scanned && window.jsBridge && jsBridge.callbackDict) {
+        D.scanned = true;
+        for (var ck in jsBridge.callbackDict) {
+          if (/CHOOSE_IMAGE_RESULT|IMAGE_RESULT|FILEINPUTTYPE|SELECT_RES/i.test(ck)) {
+            var arr = jsBridge.callbackDict[ck] || [];
+            for (var ci = 0; ci < arr.length; ci++) noteCb(ck, arr[ci]);
+          }
+        }
+      }
+    } catch(e){}
+    try {
+      if (window.jsBridge && typeof jsBridge.postNotification === 'function' && !jsBridge.__dndPatched) {
+        var orig = jsBridge.postNotification;
+        jsBridge.postNotification = function(name, info){
+          try {
+            var key = String(name || '');
+            if (key && !D.seen[key]) { D.seen[key] = 1; log('页面通知 ' + key); }
+          } catch(e){}
+          try { if (isImage(name) || isFile(name)) { D.requestPick(name, isFile(name) && !isImage(name)); return; } } catch(e){}
+          try {
+            if (/OPEN_URL|OPENURL/i.test(String(name || ''))) {
+              var ou = info && (info.url || info.webUrl);
+              if (ou && /^https?:/i.test(ou)) { location.href = ou; return; }
+            }
+          } catch(e){}
+          try { return orig.apply(jsBridge, arguments); } catch(e){ return undefined; }
+        };
+        jsBridge.__dndPatched = true;
+        log('已接管 jsBridge');
+      }
+    } catch(e){}
+    try {
+      if (!window.androidjsbridge) {
+        window.androidjsbridge = { postNotification: function(name, info){ try { D.onNative(name, info); } catch(e){} } };
+      }
+      // 只把 isReady 置真（不调用 setDevice：那会触发页面自己的 _jsBridgeReady 初始化）
+      if (window.jsBridge && !jsBridge.__dndReady) {
+        jsBridge.isReady = true;
+        jsBridge.__dndReady = true;
+        log('已标记桥就绪');
+      }
+    } catch(e){}
+    try {
+      var A = window.AppUtils;
+      if (A) {
+        if (typeof A.isChaoXingStudy === 'function' && !A.__dndEnv) {
+          A.isChaoXingStudy = function(){ return true; };
+          A.__dndEnv = true;
+          log('已声明学习通环境');
+        }
+        if (!A.__dndVer) {
+          if (typeof A.isNewVersionNew === 'function') A.isNewVersionNew = function(){ return true; };
+          if (typeof A.isNewVersion === 'function') A.isNewVersion = function(){ return true; };
+          A.__dndVer = true;
+        }
+      }
+      var proto = null;
+      try {
+        proto = (typeof A === 'function' && A.prototype) ? A.prototype : (A ? Object.getPrototypeOf(A) : null);
+      } catch(e3){ proto = null; }
+      if (proto) {
+        var p = proto;
+        if (typeof p.selectImages === 'function' && !p.selectImages.__dnd) {
+          p.selectImages = function(tips, cb){ noteCb('selectImages', cb); if (typeof cb === 'function') D.imageCb = cb; D.requestPick('CLIENT_CHOOSE_IMAGE', false); };
+          p.selectImages.__dnd = true;
+          log('已接管 AppUtils.selectImages');
+        }
+        if (typeof p.selectMultiImages === 'function' && !p.selectMultiImages.__dnd) {
+          p.selectMultiImages = function(tips, cb){ noteCb('selectMultiImages', cb); if (typeof cb === 'function') D.imageCb = cb; D.requestPick('CLIENT_CHOOSE_IMAGE', false); };
+          p.selectMultiImages.__dnd = true;
+        }
+        if (typeof p.openResourceMgr === 'function' && !p.openResourceMgr.__dnd) {
+          p.openResourceMgr = function(type, cb){ noteCb('openResourceMgr', cb); if (typeof cb === 'function') D.imageCb = cb; var t = String(type || ''); D.requestPick('CLIENT_FILEINPUTTYPE', t.indexOf('image') < 0); };
+          p.openResourceMgr.__dnd = true;
+          log('已接管 AppUtils.openResourceMgr');
+        }
+        if (typeof p.clientSelectRes === 'function' && !p.clientSelectRes.__dnd) {
+          p.clientSelectRes = function(option, cb){ noteCb('clientSelectRes', cb); if (typeof cb === 'function') D.imageCb = cb; D.requestPick('CLIENT_SELECT_RES', false); };
+          p.clientSelectRes.__dnd = true;
+        }
+        if (typeof p.openUrl === 'function' && !p.openUrl.__dnd) {
+          p.openUrl = function(option){ try { var u = option && (option.webUrl || option.url); if (u && /^https?:/i.test(u)) location.href = u; } catch(e5){} };
+          p.openUrl.__dnd = true;
+        }
+      }
+    } catch(e){}
+  };
+
+  // 兜底：相机图标没走桥（或桥名不匹配）时，按 class/alt/src 关键词捕捉点击
+  try {
+    document.addEventListener('click', function(ev){
+      try {
+        if (ev.target && ev.target.tagName === 'INPUT' && ev.target.type === 'file') { D.fileInputAt = Date.now(); return; }
+        var lab = ev.target && ev.target.closest ? ev.target.closest('label') : null;
+        if (lab && lab.querySelector && lab.querySelector('input[type=file]')) { D.fileInputAt = Date.now(); return; }
+      } catch(e){}
+      var sig = '';
+      var sigNode = ev.target;
+      for (var j = 0; j < 4 && sigNode && sigNode.nodeType === 1; j++, sigNode = sigNode.parentNode) {
+        var cn = sigNode.className;
+        if (cn && typeof cn !== 'string') cn = cn.baseVal || '';
+        sig += ' ' + (sigNode.id || '') + ' ' + (cn || '') + ' ' + (sigNode.src || '');
+        if (sigNode.getAttribute) sig += ' ' + (sigNode.getAttribute('alt') || '') + ' ' + (sigNode.getAttribute('title') || '') + ' ' + (sigNode.getAttribute('onclick') || '');
+      }
+      if (!/camera|photo|paizhao|chooseimg|addimg|upload|add-img|img-add|拍照|上传/i.test(sig)) return;
+      var beforeReq = D.lastReq;
+      setTimeout(function(){
+        if (D.lastReq !== beforeReq || D.busy) return;
+        if (Date.now() - D.chooserAt < 900 || Date.now() - D.fileInputAt < 900) return;
+        D.requestPick('click-fallback', false);
+      }, 600);
+    }, true);
+  } catch(e){}
+
+  D.patch();
+  var tries = 0;
+  var timer = setInterval(function(){ D.patch(); if (++tries > 20) clearInterval(timer); }, 500);
 })()"""
 
 /**
@@ -163,6 +553,207 @@ private const val EXTRACT_JS = """(function(){
   return JSON.stringify(list);
 })()"""
 
+// ---------------- 详情页选图/附件：系统选择器 + 回传 ----------------
+
+/**
+ * 统一的系统选择器：`ACTION_GET_CONTENT` 负责相册，拍照和「文件」（文件管理里选已保存的扫描件）
+ * 作为额外入口塞进同一个选择器。返回（选择器 Intent, 拍照临时文件）；拍照临时文件只有用户
+ * 真的拍照后才会写入内容。
+ */
+private fun buildPickChooser(
+    context: android.content.Context,
+    mime: String,
+    multiple: Boolean,
+    withCamera: Boolean
+): Pair<Intent, File?> {
+    val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = mime
+        if (multiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+    }
+    val chooser = Intent.createChooser(pick, if (withCamera) "选择图片来源" else "选择文件")
+    val initial = mutableListOf<Intent>()
+    // Android 13+ 会把 image/* 的 GET_CONTENT 接管成系统相册选择器（只有拍照/照片和视频，没有文件入口），
+    // 这里额外塞一个 ACTION_OPEN_DOCUMENT 的「文件」入口，方便选已经保存好的扫描件/图片。
+    // 其它类型（*/*、pdf 等）GET_CONTENT 本来就有文件入口，不重复加。
+    if (mime != "*/*") {
+        runCatching {
+            initial += Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = mime
+            }
+        }
+    }
+    var capture: File? = null
+    if (withCamera) {
+        runCatching {
+            val dir = File(context.cacheDir, "share").apply { mkdirs() }
+            val f = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+            val cam = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            initial += cam
+            capture = f
+        }
+    }
+    if (initial.isNotEmpty()) {
+        chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, initial.toTypedArray())
+    }
+    return chooser to capture
+}
+
+/** `<input type=file accept>` → 选择器 MIME（学习通页面常用 image 通配类型，偶尔是 `.jpg,.png` 这类扩展名）。 */
+internal fun normalizeAcceptMime(types: Array<String>?): String {
+    val raw = types?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    if (raw.isEmpty()) return "*/*"
+    val parts = raw.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return "*/*"
+    if (parts.size == 1) {
+        val one = parts.first()
+        return if (one.contains("/")) one else mimeFromExt(one)
+    }
+    return when {
+        parts.all { it.startsWith("image/") || mimeFromExt(it) == "image/*" } -> "image/*"
+        parts.all { it.startsWith("video/") || mimeFromExt(it) == "video/*" } -> "video/*"
+        parts.all { it.startsWith("audio/") || mimeFromExt(it) == "audio/*" } -> "audio/*"
+        else -> "*/*"
+    }
+}
+
+internal fun mimeFromExt(token: String): String = when (token.trimStart('.')) {
+    "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif" -> "image/*"
+    "pdf" -> "application/pdf"
+    "doc", "docx" -> "application/msword"
+    "xls", "xlsx" -> "application/vnd.ms-excel"
+    "ppt", "pptx" -> "application/vnd.ms-powerpoint"
+    "txt", "csv" -> "text/plain"
+    "mp4", "mov", "avi", "mkv" -> "video/*"
+    "mp3", "wav", "m4a", "aac" -> "audio/*"
+    "zip", "rar", "7z" -> "application/zip"
+    else -> "*/*"
+}
+
+/** 解码并按最长边缩放；失败返回 null（调用方再退回原始字节）。 */
+private fun decodeScaledBitmap(
+    resolver: android.content.ContentResolver,
+    uri: Uri,
+    maxDim: Int
+): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    runCatching { resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= maxDim || bounds.outHeight / (sample * 2) >= maxDim) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val bmp = runCatching {
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+    }.getOrNull() ?: return null
+    val longest = maxOf(bmp.width, bmp.height)
+    if (longest <= maxDim) return bmp
+    val scale = maxDim.toFloat() / longest
+    val w = (bmp.width * scale).toInt().coerceAtLeast(1)
+    val h = (bmp.height * scale).toInt().coerceAtLeast(1)
+    val scaled = runCatching { Bitmap.createScaledBitmap(bmp, w, h, true) }.getOrNull() ?: return bmp
+    if (scaled !== bmp) bmp.recycle()
+    return scaled
+}
+
+/** 限长读取；超过 limit 返回 null（避免把超大文件塞进 evaluateJavascript）。 */
+private fun readAllLimited(resolver: android.content.ContentResolver, uri: Uri, limit: Int): ByteArray? {
+    val input = resolver.openInputStream(uri) ?: return null
+    input.use { ins ->
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var total = 0
+        while (true) {
+            val n = ins.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > limit) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+}
+
+/**
+ * 把用户选中的文件编码成页面回传用的 dataURL JSON：图片先缩放到 ≤1600px 再压 JPEG，
+ * 保证 evaluateJavascript 传参不超限；非图片文件限制在 3MB 内。
+ */
+private fun encodePickedFile(context: android.content.Context, uri: Uri, kind: String): JSONObject? {
+    val resolver = context.contentResolver
+    val mimeRaw = runCatching { resolver.getType(uri) }.getOrNull().orEmpty()
+    val isImage = mimeRaw.startsWith("image/") || kind == "image"
+    var mime = mimeRaw.ifBlank { if (isImage) "image/jpeg" else "application/octet-stream" }
+    var bytes: ByteArray? = null
+    if (isImage) {
+        val plans = listOf(1600 to 82, 1280 to 74, 1024 to 66)
+        for ((dim, quality) in plans) {
+            val bmp = runCatching { decodeScaledBitmap(resolver, uri, dim) }.getOrNull() ?: break
+            val out = ByteArrayOutputStream()
+            val ok = runCatching { bmp.compress(Bitmap.CompressFormat.JPEG, quality, out) }.getOrDefault(false)
+            bmp.recycle()
+            val data = out.toByteArray()
+            if (ok && data.isNotEmpty() && (data.size <= 900_000 || dim == plans.last().first)) {
+                bytes = data
+                mime = "image/jpeg"
+                break
+            }
+        }
+    }
+    if (bytes == null) {
+        val limit = if (isImage) 6 * 1024 * 1024 else 3 * 1024 * 1024
+        bytes = runCatching { readAllLimited(resolver, uri, limit) }.getOrNull()
+    }
+    val data = bytes ?: return null
+    if (data.isEmpty()) return null
+    val b64 = Base64.encodeToString(data, Base64.NO_WRAP)
+    val name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        ?: if (isImage) "image.jpg" else "file"
+    return JSONObject().apply {
+        put("dataUrl", "data:$mime;base64,$b64")
+        put("name", name)
+        put("mime", mime)
+        put("size", data.size)
+    }
+}
+
+/** WebView 当前 URL 的线程安全快照（JS 接口在子线程回调，不能直接读 WebView）。 */
+private class UrlHolder {
+    @Volatile
+    var value: String = ""
+}
+
+/** 学习通页面可调用的原生能力；只响应 chaoxing 域，避免被其它网页滥用。 */
+private class DndJsBridge(
+    private val currentUrl: () -> String,
+    private val onPick: (String) -> Unit,
+    private val onLog: (String) -> Unit,
+    private val onToast: (String) -> Unit
+) {
+    private fun trusted(): Boolean = currentUrl().contains("chaoxing.com")
+
+    @JavascriptInterface
+    fun pickFile(kind: String?) {
+        if (!trusted()) return
+        onPick(if (kind == "file") "file" else "image")
+    }
+
+    @JavascriptInterface
+    fun log(msg: String?) {
+        if (!trusted()) return
+        onLog(msg.orEmpty())
+    }
+
+    @JavascriptInterface
+    fun toast(msg: String?) {
+        if (!trusted()) return
+        onToast(msg.orEmpty())
+    }
+}
+
 /**
  * 学习通作业页（只读聚合）：
  * WebView 打开学习通「我的作业」页 → 用户自己登录（仅首次）→ 注入同步 JS 取
@@ -204,9 +795,17 @@ fun HomeworkScreen(
     // 只有用户手动点刷新/重试时才提示成功/失败（自动加载不打扰）
     var manualRefresh by remember { mutableStateOf(false) }
 
+    fun toast(msg: String) {
+        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
     // 网页里的「拍照/图片/附件」入口：给「选择文件 + 拍照」双入口
     var fileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var pendingCaptureFile by remember { mutableStateOf<File?>(null) }
+    // 作答页相机按钮走学习通 App 原生桥：拦截后由 App 拉起自己的系统选择器，选完再回传页面
+    var bridgePickKind by remember { mutableStateOf<String?>(null) }
+    var pendingBridgeCapture by remember { mutableStateOf<File?>(null) }
+    val urlHolder = remember { UrlHolder() }
     val fileChooserLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -236,6 +835,79 @@ fun HomeworkScreen(
             runCatching { captureFile.delete() }
         }
     }
+
+    /** 把桥接选择器的结果回传给页面（uri=null 表示取消）。图片先压成 dataURL 再注入。 */
+    fun deliverBridgePick(uri: Uri?, kind: String, cleanup: File?) {
+        val wv = webRef
+        fun resetJs() {
+            runCatching { wv?.evaluateJavascript("window.__dndBridge && window.__dndBridge.onPick('{}')", null) }
+        }
+        if (uri == null) {
+            cleanup?.let { runCatching { it.delete() } }
+            AppLog.a("作业 选图取消")
+            resetJs()
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val payload = runCatching { encodePickedFile(context, uri, kind) }.getOrNull()
+            cleanup?.let { runCatching { it.delete() } }
+            withContext(Dispatchers.Main) {
+                if (payload == null) {
+                    AppLog.w("dndtimetable", "作业 选图读取失败")
+                    toast("读取文件失败")
+                    resetJs()
+                } else {
+                    AppLog.a("作业 选图回传 ${payload.optInt("size")}B")
+                    val js = "window.__dndBridge && window.__dndBridge.onPick(" +
+                        JSONObject.quote(payload.toString()) + ")"
+                    runCatching { wv?.evaluateJavascript(js, null) }
+                }
+            }
+        }
+    }
+
+    /** 作答页相机按钮触发的选择器（文件 + 拍照双入口，选完回传页面）。 */
+    val bridgePickLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val kind = bridgePickKind ?: "image"
+        val capture = pendingBridgeCapture
+        bridgePickKind = null
+        pendingBridgeCapture = null
+        val picked = runCatching {
+            WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+        }.getOrNull()
+        var uri = picked?.firstOrNull()
+        if (uri == null && result.resultCode == Activity.RESULT_OK && capture != null) {
+            val hasData = runCatching { capture.length() > 0L }.getOrDefault(false)
+            if (hasData) {
+                uri = runCatching {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", capture)
+                }.getOrNull()
+            }
+        }
+        deliverBridgePick(uri, kind, capture)
+    }
+
+    fun startBridgePick(kind: String) {
+        if (bridgePickKind != null) return
+        val mime = if (kind == "file") "*/*" else "image/*"
+        AppLog.a("作业 选图入口 kind=$kind")
+        try {
+            val (chooser, capture) = buildPickChooser(context, mime, multiple = false, withCamera = kind != "file")
+            pendingBridgeCapture = capture
+            bridgePickKind = kind
+            bridgePickLauncher.launch(chooser)
+        } catch (e: Throwable) {
+            pendingBridgeCapture = null
+            bridgePickKind = null
+            AppLog.w("dndtimetable", "作业 选图启动失败 ${e.javaClass.simpleName}")
+            toast("无法打开选择器")
+            runCatching {
+                webRef?.evaluateJavascript("window.__dndBridge && window.__dndBridge.onPick('{}')", null)
+            }
+        }
+    }
     LaunchedEffect(detailMode) { onDetailOpenChange(detailMode) }
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose { onDetailOpenChange(false) }
@@ -249,10 +921,6 @@ fun HomeworkScreen(
             fetchedAt = at
             loading = true
         }
-    }
-
-    fun toast(msg: String) {
-        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
     }
 
     fun extract(view: WebView, attempt: Int) {
@@ -355,34 +1023,16 @@ fun HomeworkScreen(
         }
     }
 
-    /** 详情内返回：优先走网页历史；已回到列表则退出详情并刷新。 */
+    /**
+     * 详情内返回：直接退出到原生列表（不再 goBack）。
+     * 学习通详情是多级网页（信息页 → 作答页），逐级 goBack 会先渲染网页里的信息页/列表页，
+     * 用户看到的就是「退出时闪一下学习通页面」。顶栏返回 = 离开详情，所以这里直接切原生列表，
+     * 列表在隐藏的 WebView 里后台刷新（拿最新提交状态）。
+     */
     fun detailBack() {
-        val wv = webRef
-        if (wv == null) {
-            exitDetail(false)
-            return
-        }
-        val u = wv.url.orEmpty()
-        if (u.contains("chaoxing-assignment")) {
-            exitDetail(false)
-            refresh()
-            return
-        }
-        // 网页历史上一页就是列表页：直接回原生列表，不 goBack（避免闪一下「我的作业」）
-        val prevUrl = runCatching {
-            val hist = wv.copyBackForwardList()
-            if (hist != null && hist.currentIndex > 0) hist.getItemAtIndex(hist.currentIndex - 1)?.url else null
-        }.getOrNull()
-        if (!prevUrl.isNullOrBlank() && prevUrl.contains("chaoxing-assignment")) {
-            exitDetail(true)
-            return
-        }
-        if (wv.canGoBack()) {
-            detailLoading = false   // 允许回到列表页完成后自动退出详情
-            wv.goBack()
-        } else {
-            exitDetail(true)
-        }
+        if (!detailMode) return
+        webRef?.stopLoading()
+        exitDetail(true)
     }
 
     BackHandler(enabled = detailMode) { detailBack() }
@@ -417,10 +1067,21 @@ fun HomeworkScreen(
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+        // 学习通作答页的相机按钮走 App 原生 JS Bridge：把「选图/附件」请求接到 App 自己的系统选择器
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        addJavascriptInterface(
+            DndJsBridge(
+                currentUrl = { urlHolder.value },
+                onPick = { kind -> mainHandler.post { startBridgePick(kind) } },
+                onLog = { msg -> AppLog.a("作业桥 ${msg.take(200)}") },
+                onToast = { msg -> mainHandler.post { toast(msg.take(80)) } }
+            ),
+            "DndBridge"
+        )
         webChromeClient = object : WebChromeClient() {
             /**
-             * 作答页的「拍照」输入默认只会拉起相机；这里改成「选择文件 + 拍照」双入口，
-             * 用户可以直接从相册/文件里选（页面要求多张时也支持多选）。
+             * 页面里真正的 `<input type=file>`（附件/图片）走这里：给「选择文件 + 拍照」双入口，
+             * 不再像 WebView 默认那样只弹相机。accept 类型与多选跟随页面声明。
              */
             override fun onShowFileChooser(
                 webView: WebView,
@@ -429,37 +1090,43 @@ fun HomeworkScreen(
             ): Boolean {
                 fileChooserCallback?.onReceiveValue(null)
                 fileChooserCallback = callback
+                // 告诉页面「系统选择器已经弹了」，避免注入脚本的兜底再弹一次
+                runCatching {
+                    webView.evaluateJavascript(
+                        "window.__dndBridge && (window.__dndBridge.chooserAt = Date.now())", null
+                    )
+                }
+                val params = fileChooserParams
+                val mime = normalizeAcceptMime(params?.acceptTypes)
+                val multiple = params?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                val withCamera = params?.isCaptureEnabled == true || mime.startsWith("image/")
+                AppLog.a("作业 fileChooser mime=$mime capture=${params?.isCaptureEnabled == true} multiple=$multiple")
+                pendingCaptureFile = null
                 return try {
-                    val params = fileChooserParams
-                    val accept = params?.acceptTypes?.firstOrNull { it.isNotBlank() } ?: "*/*"
-                    val mime = accept.takeIf { it.contains("/") } ?: "*/*"
-                    val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = mime
-                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params?.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
-                    }
-                    val chooser = Intent.createChooser(pick, null)
-                    if (params?.isCaptureEnabled == true || mime.startsWith("image/")) {
-                        val dir = File(context.cacheDir, "share").apply { mkdirs() }
-                        val f = File(dir, "capture_${System.currentTimeMillis()}.jpg")
-                        pendingCaptureFile = f
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
-                        val cam = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
-                            putExtra(MediaStore.EXTRA_OUTPUT, uri)
-                            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(cam))
-                    } else {
-                        pendingCaptureFile = null
-                    }
+                    val (chooser, capture) = buildPickChooser(context, mime, multiple, withCamera)
+                    pendingCaptureFile = capture
                     fileChooserLauncher.launch(chooser)
                     true
                 } catch (e: Throwable) {
-                    pendingCaptureFile = null
-                    fileChooserCallback = null
-                    callback.onReceiveValue(null)
-                    AppLog.w("dndtimetable", "作业 选择文件失败 ${e.javaClass.simpleName}")
-                    false
+                    AppLog.w("dndtimetable", "作业 fileChooser 失败 ${e.javaClass.simpleName}")
+                    // 兜底：交回 WebView 自带的 Intent（多数 ROM 仍能弹出系统选择器）
+                    val fallback = runCatching { params?.createIntent() }.getOrNull()
+                    if (fallback != null) {
+                        try {
+                            fileChooserLauncher.launch(fallback)
+                            true
+                        } catch (t: Throwable) {
+                            pendingCaptureFile = null
+                            fileChooserCallback = null
+                            runCatching { callback.onReceiveValue(null) }
+                            false
+                        }
+                    } else {
+                        pendingCaptureFile = null
+                        fileChooserCallback = null
+                        runCatching { callback.onReceiveValue(null) }
+                        false
+                    }
                 }
             }
 
@@ -476,6 +1143,7 @@ fun HomeworkScreen(
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                urlHolder.value = url
                 // 详情态里导航回列表页：立刻切回原生列表，避免闪一下学习通「我的作业」页面
                 if (detailMode && !detailLoading && url.contains("chaoxing-assignment")) {
                     detailMode = false
@@ -486,6 +1154,7 @@ fun HomeworkScreen(
 
             override fun onPageFinished(view: WebView, url: String) {
                 CookieManager.getInstance().flush()
+                urlHolder.value = url
                 if (url.contains("passport2.chaoxing.com") || url.contains("/login")) {
                     loginNeeded = true
                     loading = false
@@ -502,8 +1171,10 @@ fun HomeworkScreen(
                 loginNeeded = false
                 if (detailMode) {
                     if (url.contains("chaoxing-assignment")) {
-                        // 旧列表页迟到的加载完成（刚点开详情时）：忽略，别把详情踢回列表
+                        // 旧列表页迟到的加载完成（刚点开详情 / 退出详情时后台刷新列表）：
+                        // 只要当前地址已不在列表页就忽略，别把详情踢回列表
                         if (detailLoading) return
+                        if (!view.url.orEmpty().contains("chaoxing-assignment")) return
                         // 网页自己回到了列表：退出详情并重新加载列表拿最新状态
                         detailMode = false
                         detailLoading = false
@@ -513,8 +1184,10 @@ fun HomeworkScreen(
                         view.loadUrl(HOMEWORK_URL)
                     } else {
                         detailLoading = false
-                        // 学习通页面的「继续答题」等按钮走 App 原生桥，改写成同窗口导航
-                        view.evaluateJavascript(NAV_BRIDGE_JS) {}
+                        // 注入详情页桥：导航桥（继续答题）+ 选图/附件桥（作答页相机按钮）
+                        view.evaluateJavascript(DETAIL_BRIDGE_JS) {
+                            AppLog.a("作业 详情桥已注入")
+                        }
                     }
                     return
                 }
@@ -547,6 +1220,9 @@ fun HomeworkScreen(
                 detailMode = false
                 fileChooserCallback?.onReceiveValue(null)
                 fileChooserCallback = null
+                pendingCaptureFile = null
+                pendingBridgeCapture = null
+                bridgePickKind = null
                 view.destroy()
                 webRef = null
                 return true
@@ -657,6 +1333,11 @@ fun HomeworkScreen(
                 onRelease = { wv ->
                     fileChooserCallback?.onReceiveValue(null)
                     fileChooserCallback = null
+                    pendingCaptureFile?.let { runCatching { it.delete() } }
+                    pendingCaptureFile = null
+                    pendingBridgeCapture?.let { runCatching { it.delete() } }
+                    pendingBridgeCapture = null
+                    bridgePickKind = null
                     CookieManager.getInstance().flush()
                     wv.destroy()
                 },

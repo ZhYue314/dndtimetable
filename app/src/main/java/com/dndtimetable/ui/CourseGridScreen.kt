@@ -126,6 +126,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -379,6 +380,8 @@ fun CourseGridScreen(
             }
             WeekGrid(
                 periods, showCourses, { colorOf(it) },
+                // 悬浮底栏（高 58dp + 距底 20dp + 余量）不占布局，由网格自己留出滚动余量
+                bottomReserve = 84.dp,
                 onTap = { c, col ->
                     selected = c
                     // 「今日」= 点开的那一周里这节课的那天（不是日历今天；调休课即补课当天）
@@ -403,9 +406,11 @@ fun CourseGridScreen(
                 }
             )
         }
-        // 周切换手势只放在网格区域：标题/工具条区域留给全局左右滑切页面
+        // 周切换手势只放在网格区域：标题/工具条区域留给全局左右滑切页面。
+        // 网格铺满到屏幕底部（不再为悬浮底栏预留高度）：节次内容从胶囊下方滚过，
+        // 胶囊四周透明区域可以看到课表内容，与其他顶级页一致。
         Box(
-            Modifier.fillMaxWidth().weight(1f).padding(bottom = 84.dp)
+            Modifier.fillMaxWidth().weight(1f)
                 .pointerInput(Unit) {
                     var accum = 0f
                     detectHorizontalDragGestures(
@@ -1147,6 +1152,8 @@ fun WeekGrid(
     today: LocalDate, dates: List<LocalDate>?,
     marks: List<String?> = emptyList(),   // 与 dates 对齐的「休/班」角标（null=普通日）
     modifier: Modifier = Modifier,
+    /** 底部悬浮底栏预留的滚动余量：网格铺满到屏幕底部后，让最后一节也能滚到胶囊上方看全。 */
+    bottomReserve: Dp = 0.dp,
     emptySel: Pair<Int, Int>? = null,
     copied: Course? = null,
     muted: Set<Long> = emptySet(),
@@ -1212,13 +1219,17 @@ fun WeekGrid(
             val locSize = if (dayW < 50.dp) 9.sp else 10.sp
             val rowH = (maxHeight / minOf(periods.size, 10).coerceAtLeast(1)).coerceIn(minRowH, 96.dp)
             val totalH = rowH * periods.size
+            // 悬浮底栏不占布局：网格铺满到屏幕底部、节次从胶囊下方滚过，胶囊四周透明处可见课表；
+            // 末尾留出胶囊高度作为滚动余量，让最后一节能滑到胶囊上方看全（否则悬在底栏后面）。
             val scrollState = rememberScrollState()
-            val scrollMod = if (totalH > maxHeight) Modifier.verticalScroll(scrollState) else Modifier
+            val needScroll = totalH + bottomReserve > maxHeight
+            val contentH = if (needScroll) totalH + bottomReserve else totalH
+            val scrollMod = if (needScroll) Modifier.verticalScroll(scrollState) else Modifier
             val density = LocalDensity.current
             val cellTap by rememberUpdatedState(onCellTap)
             Box(Modifier.fillMaxWidth().then(scrollMod)) {
                 Box(
-                    Modifier.fillMaxWidth().height(totalH)
+                    Modifier.fillMaxWidth().height(contentH)
                         .pointerInput(Unit) {
                             detectTapGestures { off ->
                                 val x = with(density) { off.x.toDp() }

@@ -124,6 +124,9 @@ private const val PC_HOST_ALT = "mooc1-api.chaoxing.com"
 
 private const val PC_WORK_TASK_PATH = "/mooc-ans/mooc2/work/task"
 
+/** 电脑版首页：用于探测「电脑版是否已登录」（403 通常是拒绝，不是未登录，需先确认）。 */
+private const val PC_HOME_URL = "https://mooc1.chaoxing.com/"
+
 /** 电脑版页面用桌面 UA（部分服务端会按 UA 返回不同模板）。 */
 private const val PC_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -178,6 +181,30 @@ private fun pcPageKind(url: String): String = when {
     else -> "other"
 }
 
+/** URL 的 host + path（不记 query，避免日志出现参数/Cookie 相关信息）。 */
+private fun urlBrief(url: String): String = runCatching {
+    val uri = java.net.URI(url)
+    (uri.host ?: "") + uri.path.orEmpty()
+}.getOrDefault("")
+
+/**
+ * HTTP 错误页正文的脱敏摘要（去 HTML 标签、去 URL、限长 160 字）：
+ * 用于定位电脑版 403 是「无权限/参数错误」还是「登录页/安全拦截」。
+ */
+private fun httpErrorSnippet(response: android.webkit.WebResourceResponse): String {
+    val raw = runCatching {
+        response.data?.use { ins ->
+            val buf = ByteArray(8192)
+            val n = ins.read(buf)
+            if (n <= 0) "" else String(buf, 0, n, Charsets.UTF_8)
+        }.orEmpty()
+    }.getOrDefault("")
+    if (raw.isBlank()) return ""
+    var text = raw.replace(Regex("<[^>]*>"), " ")
+    text = text.replace(Regex("https?://[^\\s\"'<>]+"), "[url]")
+    return text.replace(Regex("\\s+"), " ").trim().take(160)
+}
+
 /**
  * 电脑版作答页的「手机布局」样式：隐藏电脑外壳、正文 100% 宽、编辑器/图片/表格自适应、
  * 底部「暂时保存/提交」操作条全宽。只在电脑版作答页注入，不影响移动页。
@@ -216,7 +243,7 @@ private const val PC_BRIDGE_JS = """(function(){
   window.processOpenUrl = function(u){ if (u && /^https?:/i.test(u)) location.href = u; };
   window.open = function(u){ if (u && /^https?:/i.test(u)) location.href = u; return null; };
   window.close = function(){ try { window.DndBridge.exitDetail(); } catch(e){} };
-  function log(s){ try { window.DndBridge.log(String(s).slice(0, 300)); } catch(e){} }
+  function log(s){ try { window.DndBridge.log(String(s).slice(0, 800)); } catch(e){} }
   D.pcMode = true;
   D.dirtyFlag = false;
 
@@ -391,7 +418,7 @@ private const val DETAIL_BRIDGE_JS = """(function(){
   D.attempts = null;
   D.attemptIndex = 0;
 
-  function log(s){ try { window.DndBridge.log(String(s).slice(0, 400)); } catch(e){} }
+  function log(s){ try { window.DndBridge.log(String(s).slice(0, 1400)); } catch(e){} }
   function toast(s){ try { window.DndBridge.toast(String(s).slice(0, 60)); } catch(e){} }
 
   function isImage(name){ return /CHOOSE_IMAGE|TAKE_PHOTO|PICK_IMAGE|CHOOSE_PHOTO|OPEN_CAMERA|GET_PHOTO|SELECT_IMAGE|PHOTO|CAMERA/i.test(String(name || '')); }
@@ -452,6 +479,18 @@ private const val DETAIL_BRIDGE_JS = """(function(){
       n += loaded * 1000;
     } catch(e){}
     return n;
+  };
+
+  // 真正加载成功的图片数（用于判断「真实上传」是否成功，裂图不算）
+  D.loadedImgs = function(){
+    var loaded = 0;
+    try {
+      var imgs = document.querySelectorAll('img');
+      for (var i = 0; i < imgs.length; i++) {
+        try { if (imgs[i].complete && imgs[i].naturalWidth > 0) loaded++; } catch(e){}
+      }
+    } catch(e){}
+    return loaded;
   };
 
   // 从页面回调源码里找它读的字段名（如 res.imageUrl / obj.data.url），回传时把这些字段都塞进去
@@ -571,11 +610,28 @@ private const val DETAIL_BRIDGE_JS = """(function(){
       return o;
     }
     var imgDirect = { tag: 'img-handler-direct', action: function(){
-      try { window.imgUploadHandler(url); } catch(e){ log('imgUploadHandler 直接调用异常 ' + e); }
+      // 页面 imgUploadHandler 读的是 data.url；只传字符串会插入空 src 的裂图，仅作兜底
+      try { window.imgUploadHandler({ fileType: 'jpeg', url: url }); } catch(e){ log('imgUploadHandler 直接调用异常 ' + e); }
     } };
-    var filesVariants = [imgDirect];
+    // 页面真实上传路径：相机回调本身就是 uploadFile(file, 'png', imgUploadHandler)，
+    // 其中 file 需要 {data: 纯 base64, name}（不是 dataURL 字符串）。
+    var realUpload = { tag: 'upload-file', action: function(){
+      try {
+        var type = 'jpeg';
+        var mm = String(meta.mime || 'image/jpeg');
+        if (mm.indexOf('/') > 0) type = mm.split('/')[1];
+        if (type === 'jpg') type = 'jpeg';
+        log('uploadFile 真实上传 type=' + type + ' b64=' + b64.length);
+        window.uploadFile({ data: b64, name: (meta.name || ('dnd.' + type)) }, type, function(data){
+          try { log('uploadFile 回调 ' + (typeof data) + ' ' + (data && data.url ? ('url=' + String(data.url).slice(0, 80)) : '无url')); } catch(e0){}
+          try { window.imgUploadHandler && window.imgUploadHandler(data); } catch(e1){ log('imgUploadHandler 异常 ' + e1); }
+        });
+      } catch(e) { log('uploadFile 调用异常 ' + e); }
+    } };
+    var filesVariants = [realUpload, imgDirect];
     try {
       filesVariants = [
+        realUpload,
         imgDirect,
         { tag: 'files-url', value: { camera: false, files: [url] } },
         { tag: 'files-data', value: { camera: false, files: [withFields({ data: url, url: url, base64: b64 })] } },
@@ -627,6 +683,10 @@ private const val DETAIL_BRIDGE_JS = """(function(){
     log('回传尝试 ' + item.tag + (hit ? (' -> ' + hit) : '（页面无回调）'));
     setTimeout(function(){
       var changed = Math.abs(D.pageSig() - D.attemptBefore) > 8;
+      // 真实上传是异步的：等 2.6s，并且以「真正加载成功的图片数增加」算成功
+      if (item.tag === 'upload-file') {
+        try { if (D.loadedImgs() > D.beforeLoaded) changed = true; } catch(e){}
+      }
       if (changed) {
         D.attempts = null;
         try { D.cleanBroken(D.beforeImgs); } catch(e){}
@@ -635,7 +695,7 @@ private const val DETAIL_BRIDGE_JS = """(function(){
         return;
       }
       D.tryNext();
-    }, 500);
+    }, item.tag === 'upload-file' ? 3500 : 500);
   };
 
   // 按回调源码猜「它期待什么形态」，优先试最可能的格式，减少无效调用
@@ -646,10 +706,12 @@ private const val DETAIL_BRIDGE_JS = """(function(){
       var strFirst = /typeof[^;\n]{0,40}['"]string['"]/.test(src);
       var filesFirst = /uploadFile|object\.files|\.files\b/i.test(src);
       function score(tag){
+        // 页面自己的真实上传永远优先（成功率高、能显示/预览）
+        if (tag === 'upload-file') return -5;
         if (filesFirst) {
-          if (tag === 'img-handler-direct') return -1;
           if (tag.indexOf('files') === 0) return 0;
           if (tag === 'camera-files') return 1;
+          if (tag === 'img-handler-direct') return 2;
           return 3;
         }
         if (strFirst) return tag === 'url' ? 0 : (tag === 'json' ? 1 : (tag === 'hybrid' ? 2 : 3));
@@ -687,7 +749,8 @@ private const val DETAIL_BRIDGE_JS = """(function(){
         if (before && before[src]) continue;
         var ok = false;
         try { ok = im.complete && im.naturalWidth > 0; } catch(e){}
-        if (!ok) { try { im.style.display = 'none'; } catch(e2){} }
+        // 只隐藏 dataURL 裂图；服务端图片可能还在加载，不能误隐藏
+        if (!ok && src.indexOf('data:') === 0) { try { im.style.display = 'none'; } catch(e2){} }
       }
     } catch(e){}
   };
@@ -703,6 +766,7 @@ private const val DETAIL_BRIDGE_JS = """(function(){
     if (!url) { log('取消选图'); return; }
     log('选图结果 ' + (res.name || '-') + ' ' + (res.size || 0) + 'B');
     D.dirtyFlag = true;
+    D.beforeLoaded = D.loadedImgs();
     D.attemptBefore = D.pageSig();
     D.beforeImgs = D.snapImgs();
     D.attemptIndex = 0;
@@ -743,7 +807,7 @@ private const val DETAIL_BRIDGE_JS = """(function(){
           var f = window[names[i]];
           if (typeof f === 'function') {
             found = true;
-            log('函数源码[' + names[i] + '] ' + String(f).replace(/\s+/g, ' ').slice(0, 600));
+            log('函数源码[' + names[i] + '] ' + String(f).replace(/\s+/g, ' ').slice(0, 1400));
           }
         } catch(e){}
       }
@@ -856,7 +920,7 @@ private const val DETAIL_BRIDGE_JS = """(function(){
     try {
       if (typeof window.uploadFile === 'function' && !window.uploadFile.__dndWrapped) {
         var origUpload = window.uploadFile;
-        try { log('函数源码[uploadFile] ' + String(origUpload).replace(/\s+/g, ' ').slice(0, 800)); } catch(e0){}
+        try { log('函数源码[uploadFile] ' + String(origUpload).replace(/\s+/g, ' ').slice(0, 2200)); } catch(e0){}
         window.uploadFile = function(file, suffix, cb){
           try { log('uploadFile 入参 ' + (typeof file) + ' ' + JSON.stringify(file).slice(0, 240)); } catch(e){}
           try { return origUpload.apply(window, arguments); } catch(e){ log('uploadFile 异常 ' + e); throw e; }
@@ -866,7 +930,7 @@ private const val DETAIL_BRIDGE_JS = """(function(){
       }
       if (typeof window.imgUploadHandler === 'function' && !window.imgUploadHandler.__dndWrapped) {
         var origImgH = window.imgUploadHandler;
-        try { log('函数源码[imgUploadHandler] ' + String(origImgH).replace(/\s+/g, ' ').slice(0, 800)); } catch(e1){}
+        try { log('函数源码[imgUploadHandler] ' + String(origImgH).replace(/\s+/g, ' ').slice(0, 2200)); } catch(e1){}
         window.imgUploadHandler = function(u){
           try {
             var desc = (typeof u === 'string') ? u.slice(0, 140) : JSON.stringify(u).slice(0, 240);
@@ -1336,6 +1400,9 @@ fun HomeworkScreen(
     var pcAttemptHost by remember { mutableStateOf(0) }
     var pcFallbackUrl by remember { mutableStateOf("") }
     var pcProbeSeq by remember { mutableStateOf(0) }
+    // 403 降级阶段：0=主域 / 1=备用域 / 2=探测电脑版登录态 / 3=再试主域 / 4=放弃
+    var pcPhase by remember { mutableStateOf(0) }
+    var pcLoginToasted by remember { mutableStateOf(false) }
     // 只有用户手动点刷新/重试时才提示成功/失败（自动加载不打扰）
     var manualRefresh by remember { mutableStateOf(false) }
 
@@ -1610,6 +1677,7 @@ fun HomeworkScreen(
         pcMode = false
         pcReady = false
         pcAttemptHost = 0
+        pcPhase = 0
         pcFallbackUrl = ""
         webRef?.settings?.userAgentString = HOMEWORK_UA
         detailTitle = item.title.ifBlank { "作业详情" }
@@ -1630,6 +1698,7 @@ fun HomeworkScreen(
         pcMode = false
         pcReady = false
         pcAttemptHost = 0
+        pcPhase = 0
         pcFallbackUrl = ""
         webRef?.settings?.userAgentString = HOMEWORK_UA
         jsDialog?.result?.let { runCatching { it.cancel() } }
@@ -1705,12 +1774,24 @@ fun HomeworkScreen(
         AppLog.a("作业 PC 手机布局已注入")
     }
 
+    /** 记录两个域的 Cookie 情况（只记数量和 cookie 名，不记值），用于判断电脑版登录态。 */
+    fun logPcCookies(tag: String) {
+        val cm = CookieManager.getInstance()
+        for (host in listOf(PC_HOST_PRIMARY, PC_HOST_ALT)) {
+            val raw = runCatching { cm.getCookie("https://" + host + "/") }.getOrNull().orEmpty()
+            val names = raw.split(';').map { it.trim().substringBefore('=') }.filter { it.isNotBlank() }
+            AppLog.a("作业 PC Cookie[$host] n=${names.size} 标记=$tag")
+            if (names.isNotEmpty()) AppLog.a("作业 PC CookieNames[$host] ${names.take(30).joinToString(",")}")
+        }
+    }
+
     /** 电脑版不可用：切回现有手机版作答页（保底不退化，手机页原来的桥逻辑仍在）。 */
     fun fallbackToMobile(reason: String) {
         if (!pcMode) return
         val target = pcFallbackUrl
         pcMode = false
         pcReady = false
+        pcPhase = 0
         AppLog.a("作业 PC 回退手机版 原因=$reason")
         webRef?.settings?.userAgentString = HOMEWORK_UA
         if (target.isBlank()) {
@@ -1728,6 +1809,7 @@ fun HomeworkScreen(
         if (pcAttemptHost != 0 || pcFallbackUrl.isBlank()) return false
         val pcUrl = toPcWorkUrl(pcFallbackUrl, PC_HOST_ALT) ?: return false
         pcAttemptHost = 1
+        pcPhase = 1
         pcReady = false
         detailLoading = true
         AppLog.a("作业 PC 换备用域重试")
@@ -1737,24 +1819,26 @@ fun HomeworkScreen(
 
     /** 打开电脑版作答页（先主域，失败再备用域，最后回退手机版）。 */
     fun openPcWork(mobileUrl: String) {
-        val host = if (pcAttemptHost == 0) PC_HOST_PRIMARY else PC_HOST_ALT
-        val pcUrl = toPcWorkUrl(mobileUrl, host)
+        val pcUrl = toPcWorkUrl(mobileUrl, PC_HOST_PRIMARY)
         if (pcUrl == null) {
             AppLog.a("作业 PC 转换失败，保留手机版")
             return
         }
         pcMode = true
         pcReady = false
+        pcPhase = 0
+        pcAttemptHost = 0
         pcFallbackUrl = mobileUrl
         detailLoading = true
-        AppLog.a("作业 PC 打开 attempt=$pcAttemptHost")
+        AppLog.a("作业 PC 打开 host=$PC_HOST_PRIMARY phase=0")
+        logPcCookies("打开")
         webRef?.settings?.userAgentString = PC_UA
         webRef?.stopLoading()
         webRef?.loadUrl(pcUrl)
         // 兜底：电脑页长时间没就绪就回退手机版，避免卡在加载中
         webRef?.postDelayed({
             if (pcMode && !pcReady && detailLoading) fallbackToMobile("加载超时")
-        }, 12_000)
+        }, 15_000)
     }
 
     /** 入口页/未知页：探针确认是否真的可用；不能用就换域/回退。 */
@@ -1829,7 +1913,7 @@ fun HomeworkScreen(
             DndJsBridge(
                 currentUrl = { urlHolder.value },
                 onPick = { kind -> mainHandler.post { startBridgePick(kind) } },
-                onLog = { msg -> AppLog.a("作业桥 ${msg.take(400)}") },
+                onLog = { msg -> AppLog.a("作业桥 ${msg.take(2000)}") },
                 onToast = { msg -> mainHandler.post { toast(msg.take(80)) } },
                 onExit = { mainHandler.post { if (detailMode) exitDetail(true) } },
                 onPcWork = { mobileUrl -> mainHandler.post { openPcWork(mobileUrl) } }
@@ -1925,8 +2009,19 @@ fun HomeworkScreen(
                 CookieManager.getInstance().flush()
                 urlHolder.value = url
                 if (url.contains("passport2.chaoxing.com") || url.contains("/login")) {
-                    // 电脑版：主域没有登录态时，先在移动页同域（api 域）重试一次，再让用户登录
-                    if (pcMode && !pcReady && retryPcAltHost()) return
+                    if (pcMode && !pcReady) {
+                        // 电脑版需要登录：停在登录页，让用户登录一次（登录后自动回电脑版入口）
+                        AppLog.a("作业 PC 遇到登录页 phase=$pcPhase")
+                        detailLoading = false
+                        loginNeeded = true
+                        loading = false
+                        loadFailed = false
+                        if (!pcLoginToasted) {
+                            pcLoginToasted = true
+                            toast("请登录一次电脑版")
+                        }
+                        return
+                    }
                     loginNeeded = true
                     loading = false
                     loadFailed = false
@@ -1954,13 +2049,22 @@ fun HomeworkScreen(
                         hashForced = false
                         view.loadUrl(HOMEWORK_URL)
                     } else if (pcMode) {
+                        if (pcPhase == 2) {
+                            // 电脑版登录态探测页（首页/个人空间）加载完成：说明电脑版已登录，再试入口页
+                            AppLog.a("作业 PC 电脑版已登录 host=" + urlBrief(url))
+                            pcPhase = 3
+                            detailLoading = true
+                            val retry = toPcWorkUrl(pcFallbackUrl, PC_HOST_PRIMARY)
+                            if (retry != null) view.loadUrl(retry) else fallbackToMobile("电脑版入口不可用")
+                            return
+                        }
                         // 电脑版作答页：识别页面类型；就绪则注入手机布局，否则换域/回退手机版
                         val kind = pcPageKind(url)
                         when (kind) {
                             "dowork", "preview", "prompt" -> {
                                 pcReady = true
                                 detailLoading = false
-                                AppLog.a("作业 PC 页类型=$kind")
+                                AppLog.a("作业 PC 页类型=$kind host=" + urlBrief(url))
                                 injectPcPage(view)
                             }
                             "task" -> view.postDelayed({
@@ -2016,8 +2120,34 @@ fun HomeworkScreen(
                 request: WebResourceRequest,
                 errorResponse: android.webkit.WebResourceResponse
             ) {
-                if (request.isForMainFrame && pcMode && !pcReady && errorResponse.statusCode >= 400) {
-                    if (!retryPcAltHost()) fallbackToMobile("HTTP ${errorResponse.statusCode}")
+                if (!request.isForMainFrame || !pcMode || pcReady) return
+                if (errorResponse.statusCode < 400) return
+                AppLog.a(
+                    "作业 PC HTTP ${errorResponse.statusCode} mime=${errorResponse.mimeType ?: "?"} " +
+                        "host=${urlBrief(urlHolder.value)} text=${httpErrorSnippet(errorResponse)}"
+                )
+                logPcCookies("HTTP${errorResponse.statusCode}")
+                when (pcPhase) {
+                    0 -> {
+                        // 主域被拒（不是未登录：未登录会 302 到登录页）→ 换与移动页同域的备用域
+                        pcPhase = 1
+                        pcAttemptHost = 1
+                        detailLoading = true
+                        AppLog.a("作业 PC 换备用域重试")
+                        toPcWorkUrl(pcFallbackUrl, PC_HOST_ALT)?.let { view.loadUrl(it) }
+                    }
+                    1 -> {
+                        // 主备域都被拒 → 检查电脑版登录态（部分登录态会表现为 403）
+                        pcPhase = 2
+                        detailLoading = true
+                        AppLog.a("作业 PC 主备域都被拒，检查电脑版登录态")
+                        view.loadUrl(PC_HOME_URL)
+                    }
+                    else -> {
+                        AppLog.a("作业 PC 放弃 phase=$pcPhase HTTP=${errorResponse.statusCode}")
+                        pcPhase = 4
+                        fallbackToMobile("电脑版 HTTP ${errorResponse.statusCode}")
+                    }
                 }
             }
 
@@ -2032,6 +2162,7 @@ fun HomeworkScreen(
                 detailMode = false
                 pcMode = false
                 pcReady = false
+                pcPhase = 0
                 pcFallbackUrl = ""
                 fileChooserCallback?.onReceiveValue(null)
                 fileChooserCallback = null

@@ -144,6 +144,10 @@ private const val PC_WORK_LIST_URL_ALT =
 private const val PC_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
+/** 登录页用手机 UA：passport2 会自动跳到手机版登录页 `/mlogin`（自带手机 viewport，排版适合手机）。 */
+private const val LOGIN_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
 /** 电脑版页面的「手机布局」样式：隐藏电脑外壳、正文 100% 宽、编辑器/图片/表格自适应、底部操作条全宽。 */
 private const val PC_MOBILE_CSS = """
 html,body{max-width:100%!important;overflow-x:hidden!important;}
@@ -685,6 +689,10 @@ fun HomeworkScreen(
     var detailReady by remember { mutableStateOf(false) }
     var detailMenuOpen by remember { mutableStateOf(false) }
     var probeSeq by remember { mutableIntStateOf(0) }
+    // 登录是在作答页触发时：登录完成后要回到刚才的作答页
+    var loginResumeDetail by remember { mutableStateOf(false) }
+    // 自动打开登录页的节流时间（避免「登录后仍读取失败 → 再弹登录页」循环）
+    var lastLoginOpenAt by remember { mutableStateOf(0L) }
     // 只有用户手动点刷新/重试时才提示成功/失败（自动加载不打扰）
     var manualRefresh by remember { mutableStateOf(false) }
 
@@ -767,14 +775,14 @@ fun HomeworkScreen(
         }
     }
 
-    /** 打开电脑版登录页（登录完成后 onPageFinished 会自动刷新列表/继续作答页）。 */
+    /** 打开学习通登录页（手机版 /mlogin，排版适配手机；登录完成后自动刷新列表或回到作答页）。 */
     fun openLogin() {
         val wv = webRef ?: return
         if (wv.url.orEmpty().contains("passport2.chaoxing.com")) return
-        val refer = if (detailMode && detailUrl.isNotBlank()) detailUrl else PC_HOME_URL
-        AppLog.a("作业 打开电脑版登录页")
-        wv.settings.userAgentString = PC_UA
-        wv.loadUrl(pcLoginUrl(refer))
+        AppLog.a("作业 打开学习通登录页")
+        wv.settings.userAgentString = LOGIN_UA
+        loginResumeDetail = detailMode && detailUrl.isNotBlank()
+        wv.loadUrl(pcLoginUrl(PC_HOME_URL))
     }
 
     /** 拉取电脑版作业列表（PC 接口；失败区分「需要登录 / 网络或页面异常」）。 */
@@ -810,7 +818,13 @@ fun HomeworkScreen(
                     loadFailed = false
                     manualRefresh = false
                     AppLog.a("作业 需要登录")
-                    openLogin()
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastLoginOpenAt > 6000L) {
+                        lastLoginOpenAt = nowMs
+                        openLogin()
+                    } else {
+                        toast("登录后仍无法读取作业，请稍后重试")
+                    }
                 }
                 else -> {
                     loading = false
@@ -1128,6 +1142,7 @@ fun HomeworkScreen(
                     loading = false
                     loadFailed = false
                     detailLoading = false
+                    view.scrollTo(0, 0)
                     AppLog.a("作业 需要登录")
                     if (manualRefresh) {
                         manualRefresh = false
@@ -1136,7 +1151,21 @@ fun HomeworkScreen(
                     return
                 }
                 if (!url.contains("chaoxing.com")) return
+                val wasLogin = loginNeeded
                 loginNeeded = false
+                if (wasLogin) view.scrollTo(0, 0)
+                if (loginResumeDetail) {
+                    loginResumeDetail = false
+                    val target = detailUrl
+                    if (detailMode && target.isNotBlank()) {
+                        AppLog.a("作业 登录完成，继续作答页")
+                        detailLoading = true
+                        detailReady = false
+                        view.settings.userAgentString = PC_UA
+                        view.loadUrl(target)
+                    }
+                    return
+                }
                 if (detailMode) {
                     when (pcPageKind(url)) {
                         "dowork", "preview", "prompt" -> {
@@ -1164,8 +1193,7 @@ fun HomeworkScreen(
                     return
                 }
                 // 列表态：刚完成登录（从登录页回到 chaoxing 页面）→ 自动刷新电脑版数据
-                if (loginNeeded) {
-                    loginNeeded = false
+                if (wasLogin) {
                     AppLog.a("作业 登录完成，刷新列表")
                     refresh()
                 }
@@ -1290,9 +1318,15 @@ fun HomeworkScreen(
                 LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
             }
         } else if (loginNeeded) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                header()
-                Text("请先登录学习通", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+            // 登录态：只保留一行轻量标题（登录页本身自带完整 UI，不再叠「作业」大标题与说明文案）
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("登录学习通", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                IconButton({ webRef?.reload() }, Modifier.size(40.dp)) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = MaterialTheme.colorScheme.primary)
+                }
             }
         }
         Box(

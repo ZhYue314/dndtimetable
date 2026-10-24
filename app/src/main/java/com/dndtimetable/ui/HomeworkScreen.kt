@@ -29,6 +29,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -104,6 +105,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.json.JSONTokener
 
 // ---------------- 学习通作业（只读） ----------------
 private const val HOMEWORK_URL = "https://mooc1-api.chaoxing.com/work/stu-work#chaoxing-assignment"
@@ -111,6 +113,243 @@ private const val HOMEWORK_URL = "https://mooc1-api.chaoxing.com/work/stu-work#c
 /** 学习通 H5 是移动页：固定手机 Chrome UA（与教务导入的桌面 UA 不同）。 */
 private const val HOMEWORK_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+// ---------------- 学习通作业：电脑版作答页（移动页没有图片/附件上传能力） ----------------
+
+/** 电脑版作答页主域（canonical，上传 Referer 最稳）。 */
+private const val PC_HOST_PRIMARY = "mooc1.chaoxing.com"
+
+/** 电脑版作答页备用域（与移动 H5 同域，登录态最稳）。 */
+private const val PC_HOST_ALT = "mooc1-api.chaoxing.com"
+
+private const val PC_WORK_TASK_PATH = "/mooc-ans/mooc2/work/task"
+
+/** 电脑版页面用桌面 UA（部分服务端会按 UA 返回不同模板）。 */
+private const val PC_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+/**
+ * 手机「继续答题」URL → 电脑版作答页 URL：只做参数改名 + 换域，不伪造、不改值。
+ *
+ * 移动：`/work/phone/doHomeWork?courseId&workId&cpi&workAnswerId&classId&enc...`
+ * 电脑：`/mooc-ans/mooc2/work/task?courseId&classId&cpi&workId&answerId&enc...`
+ *
+ * @return 非作答页 URL / 缺关键参数时返回 null（调用方保留手机版）
+ */
+internal fun toPcWorkUrl(mobileUrl: String, host: String = PC_HOST_PRIMARY): String? {
+    // 纯 JVM 解析（java.net.URI），方便单测；不依赖 Android Uri 桩
+    val uri = runCatching { java.net.URI(mobileUrl) }.getOrNull() ?: return null
+    if (!uri.path.orEmpty().endsWith("/work/phone/doHomeWork")) return null
+    fun param(name: String): String? {
+        val rawQuery = uri.rawQuery ?: return null
+        for (pair in rawQuery.split('&')) {
+            val idx = pair.indexOf('=')
+            val key = if (idx >= 0) pair.substring(0, idx) else pair
+            if (key != name) continue
+            val value = if (idx >= 0) pair.substring(idx + 1) else ""
+            val decoded = runCatching { java.net.URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
+            return decoded.takeIf { it.isNotBlank() }
+        }
+        return null
+    }
+    val courseId = param("courseId") ?: return null
+    val classId = param("classId") ?: return null
+    val cpi = param("cpi") ?: return null
+    val workId = param("workId") ?: return null
+    val enc = param("enc") ?: return null
+    val answerId = param("workAnswerId") ?: "0"
+    val query = listOf(
+        "courseId" to courseId,
+        "classId" to classId,
+        "cpi" to cpi,
+        "workId" to workId,
+        "answerId" to answerId,
+        "enc" to enc
+    ).joinToString("&") { (k, v) -> k + "=" + java.net.URLEncoder.encode(v, "UTF-8") }
+    return "https://" + host + PC_WORK_TASK_PATH + "?" + query
+}
+
+/** 电脑版页面类型（dowork=作答 / preview=只读 / prompt=已交报告页 / task=入口页）。 */
+private fun pcPageKind(url: String): String = when {
+    url.contains("/work/dowork") -> "dowork"
+    url.contains("/work/preview") -> "preview"
+    url.contains("/work/prompt") -> "prompt"
+    url.contains("/work/task") -> "task"
+    else -> "other"
+}
+
+/**
+ * 电脑版作答页的「手机布局」样式：隐藏电脑外壳、正文 100% 宽、编辑器/图片/表格自适应、
+ * 底部「暂时保存/提交」操作条全宽。只在电脑版作答页注入，不影响移动页。
+ */
+private const val PC_MOBILE_CSS = """
+html,body{max-width:100%!important;overflow-x:hidden!important;}
+body{-webkit-text-size-adjust:100%!important;}
+img,video,table{max-width:100%!important;}
+img{height:auto!important;}
+header,nav,footer,#header,#footer,.header,.footer,.nav,.navbar,.topbar,.top-bar,.mark_head,.mark_footer,.breadcrumb,.crumb,.sub_nav,.top_nav,.subNav,.topNav{display:none!important;}
+[class*="downloadApp"],[class*="download-app"],[class*="appDownload"],[class*="app-download"],[class*="qrcode"]{display:none!important;}
+#main,.main,.wrap,.wrapper,.container,.content,#content,.mark_content,.mark_body,.mark_table,.questionWrap,.questionWrapper,.questions,.TiMu,.questionLi,.singleQuesId,.zyContent{width:100%!important;max-width:100%!important;min-width:0!important;box-sizing:border-box!important;}
+.mark_name,.TiMu .mark_name,.questionLi h3{font-size:16px!important;line-height:1.6!important;}
+.answer_p,.stem_answer,.stem_answer .clearfix,.answerList,.optionList{word-break:break-word!important;overflow-wrap:anywhere!important;}
+input,textarea,select{font-size:16px!important;}
+textarea{min-height:120px!important;max-width:100%!important;box-sizing:border-box!important;}
+.edui-editor,.edui-editor-toolbarbox,.edui-editor-iframeholder{width:100%!important;max-width:100%!important;box-sizing:border-box!important;}
+.edui-toolbar{overflow-x:auto!important;overflow-y:hidden!important;white-space:nowrap!important;}
+iframe[id^="ueditor"]{width:100%!important;max-width:100%!important;}
+table{max-width:100%!important;}
+.dnd-bar{left:0!important;right:0!important;bottom:0!important;width:100%!important;max-width:100%!important;box-sizing:border-box!important;padding:8px 12px!important;z-index:2147483000!important;display:flex!important;gap:8px!important;justify-content:flex-end!important;background:#ffffff!important;border-top:1px solid #eeeeee!important;}
+.dnd-bar input,.dnd-bar button,.dnd-bar a{min-height:40px!important;font-size:16px!important;}
+body.dnd-has-bar{padding-bottom:84px!important;}
+.attachment,.insertAttach,.attachList{max-width:100%!important;}
+"""
+
+/**
+ * 电脑版作答页注入脚本（每页注入一次）：
+ * 1. 导航桥：`processOpenUrl` / `window.open` 改同窗口导航，避免新窗口被吞；
+ * 2. 手机布局：写 viewport + 注入 [PC_MOBILE_CSS]，并做横向溢出修正、同源 iframe（UEditor）适配；
+ * 3. 未保存检测：主文档 + 同源 iframe（UEditor 正文）+ 已插附件，供返回时决定是否弹「保存并退出」；
+ * 4. 保存：只点「暂时保存」，绝不点「提交」。
+ */
+private const val PC_BRIDGE_JS = """(function(){
+  var D = window.__dndBridge = window.__dndBridge || {};
+  window.processOpenUrl = function(u){ if (u && /^https?:/i.test(u)) location.href = u; };
+  window.open = function(u){ if (u && /^https?:/i.test(u)) location.href = u; return null; };
+  window.close = function(){ try { window.DndBridge.exitDetail(); } catch(e){} };
+  function log(s){ try { window.DndBridge.log(String(s).slice(0, 300)); } catch(e){} }
+  D.pcMode = true;
+  D.dirtyFlag = false;
+
+  function docDirty(doc){
+    try {
+      if (!doc) return false;
+      var els = doc.querySelectorAll('textarea,input');
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        var t = String(el.type || '').toLowerCase();
+        if (t === 'hidden' || t === 'button' || t === 'submit' || t === 'checkbox' || t === 'radio' || t === 'file') continue;
+        if (String(el.value || '').trim()) return true;
+      }
+      var ces = doc.querySelectorAll('[contenteditable="true"]');
+      for (var j = 0; j < ces.length; j++) if (String(ces[j].textContent || '').trim()) return true;
+      var ues = doc.querySelectorAll('.edui-editor iframe');
+      for (var k = 0; k < ues.length; k++) {
+        try {
+          var b = ues[k].contentDocument && ues[k].contentDocument.body;
+          if (b && String(b.innerText || b.textContent || '').trim()) return true;
+        } catch(e){}
+      }
+      if (doc.querySelector('[module="insertAttach"], .insertAttach')) return true;
+    } catch(e){}
+    return false;
+  }
+
+  D.isDirty = function(){
+    try {
+      if (D.dirtyFlag) return true;
+      if (docDirty(document)) return true;
+      var fs = document.querySelectorAll('iframe');
+      for (var i = 0; i < fs.length; i++) {
+        try { if (docDirty(fs[i].contentDocument)) return true; } catch(e){}
+      }
+    } catch(e){}
+    return false;
+  };
+
+  D.fit = function(){
+    try {
+      var vw = window.innerWidth || document.documentElement.clientWidth || 360;
+      var fixed = document.querySelectorAll('.dnd-bar').length > 0;
+      var all = document.body ? document.body.getElementsByTagName('*') : [];
+      for (var i = 0; i < all.length; i++) {
+        var el = all[i];
+        if (!el || !el.offsetWidth) continue;
+        var cs = null;
+        try { cs = getComputedStyle(el); } catch(e){}
+        if (!cs) continue;
+        if (cs.position === 'fixed' && parseInt(cs.bottom || '-999', 10) <= 8 && el.offsetHeight >= 24 && el.offsetWidth >= vw * 0.5) {
+          el.classList.add('dnd-bar');
+          fixed = true;
+        }
+        if (el.offsetWidth > vw + 24 && el.tagName !== 'HTML' && el.tagName !== 'BODY' && el.style) {
+          el.style.setProperty('max-width', '100%', 'important');
+        }
+      }
+      if (fixed && document.body) document.body.classList.add('dnd-has-bar');
+      var fs = document.querySelectorAll('iframe');
+      for (var k = 0; k < fs.length; k++) {
+        try {
+          var d = fs[k].contentDocument;
+          if (!d) continue;
+          if (!d.getElementById('dnd-iframe-style')) {
+            var st = d.createElement('style');
+            st.id = 'dnd-iframe-style';
+            st.textContent = 'html,body{max-width:100%!important;overflow-x:hidden!important}img,video,table{max-width:100%!important;height:auto!important}';
+            (d.head || d.documentElement).appendChild(st);
+          }
+        } catch(e){}
+      }
+      return fixed;
+    } catch(e){ return false; }
+  };
+
+  D.mobile = function(css){
+    try {
+      var m = document.querySelector('meta[name="viewport"]');
+      if (!m) {
+        m = document.createElement('meta');
+        m.setAttribute('name', 'viewport');
+        (document.head || document.documentElement).appendChild(m);
+      }
+      m.setAttribute('content', 'width=device-width, initial-scale=1');
+      if (!document.getElementById('dnd-pc-mobile')) {
+        var s = document.createElement('style');
+        s.id = 'dnd-pc-mobile';
+        s.textContent = css;
+        (document.head || document.documentElement).appendChild(s);
+      }
+      setTimeout(function(){ try { D.fit(); } catch(e){} }, 800);
+      setTimeout(function(){ try { D.fit(); } catch(e){} }, 2500);
+      if (!D.watchTimer) {
+        var n = 0;
+        D.watchTimer = setInterval(function(){
+          n++;
+          try { D.fit(); } catch(e){}
+          if (n >= 10) clearInterval(D.watchTimer);
+        }, 3000);
+      }
+    } catch(e){ log('手机布局注入失败 ' + e); }
+  };
+
+  D.saveAndExit = function(){
+    try {
+      var els = document.querySelectorAll('a,button,input,span,div');
+      for (var i = 0; i < els.length; i++) {
+        var t = String(els[i].textContent || els[i].value || '').replace(/\s+/g, '');
+        if (!t || t.length > 8) continue;
+        if (t.indexOf('暂时保存') >= 0 || t.indexOf('暂存') >= 0) {
+          log('PC 保存按钮 ' + t);
+          try { els[i].click(); } catch(e){}
+          return true;
+        }
+      }
+      log('PC 未找到暂时保存');
+    } catch(e){}
+    return false;
+  };
+
+  try { log('PC 桥已注入'); } catch(e){}
+})();"""
+
+/** 电脑版页面探针：判断是不是真正的作答页（题目容器数 / 标题 / 首屏文字）。 */
+private const val PC_PROBE_JS = """(function(){
+  try {
+    var n = document.querySelectorAll('.questionLi, .TiMu, .singleQuesId').length;
+    var t = String(document.title || '').slice(0, 40);
+    var b = String((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').slice(0, 120);
+    return JSON.stringify({ n: n, t: t, b: b });
+  } catch(e) { return JSON.stringify({ n: 0, t: '', b: '' }); }
+})();"""
 
 /**
  * 学习通作业详情页（信息页 / 作答页）注入脚本，两个作用：
@@ -125,8 +364,19 @@ private const val HOMEWORK_UA =
 private const val DETAIL_BRIDGE_JS = """(function(){
   var D = window.__dndBridge = window.__dndBridge || {};
   // ---- 1. 导航桥 ----
-  window.processOpenUrl = function(u){ if(u && /^https?:/i.test(u)) location.href = u; };
-  window.open = function(u){ if(u && /^https?:/i.test(u)) location.href = u; return null; };
+  // 「继续答题」给出的是移动版作答页 URL：移动页只有拍照桥、没有图片/附件上传能力，
+  // 这里交给原生转成电脑版作答页打开（电脑页有图片/附件按钮 + 预览，打不开会自动回退）。
+  window.processOpenUrl = function(u){
+    if (!u || !/^https?:/i.test(u)) return;
+    try { if (String(u).indexOf('/work/phone/doHomeWork') >= 0) { window.DndBridge.openPcWork(u); return; } } catch(e){}
+    location.href = u;
+  };
+  window.open = function(u){
+    if (!u || !/^https?:/i.test(u)) return null;
+    try { if (String(u).indexOf('/work/phone/doHomeWork') >= 0) { window.DndBridge.openPcWork(u); return null; } } catch(e){}
+    location.href = u;
+    return null;
+  };
   window.close = function(){ try { window.DndBridge.exitDetail(); } catch(e){} };
   if (D.ready) { try { D.patch(); } catch(e){} return; }
   D.ready = true;
@@ -826,6 +1076,45 @@ private fun buildFileIntent(mime: String = "*/*"): Intent = Intent(Intent.ACTION
     type = mime
 }
 
+/**
+ * 电脑版页面里的「下载附件 / 下载原图」：用系统 DownloadManager 带登录 Cookie 下载到
+ * 应用专属下载目录（不需要存储权限），完成后通知栏可直接打开。
+ * 移动版页面不走这里（移动页附件能力本就没有）。
+ */
+private fun enqueuePcDownload(
+    context: android.content.Context,
+    url: String,
+    contentDisposition: String?,
+    mimeType: String?
+) {
+    val name = runCatching {
+        android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
+    }.getOrDefault("chaoxing_download")
+    runCatching {
+        val cookie = CookieManager.getInstance().getCookie(url)
+        val request = android.app.DownloadManager.Request(Uri.parse(url)).apply {
+            setTitle(name)
+            setDescription("学习通作业附件")
+            mimeType?.takeIf { it.isNotBlank() }?.let { setMimeType(it) }
+            if (!cookie.isNullOrBlank()) addRequestHeader("Cookie", cookie)
+            addRequestHeader("User-Agent", PC_UA)
+            setNotificationVisibility(
+                android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+            )
+            setDestinationInExternalFilesDir(
+                context,
+                android.os.Environment.DIRECTORY_DOWNLOADS,
+                name
+            )
+        }
+        val dm = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+        val id = dm.enqueue(request)
+        AppLog.a("作业 PC 开始下载 id=$id")
+    }.onFailure {
+        AppLog.w("dndtimetable", "作业 PC 下载失败 ${it.message?.take(60)}")
+    }
+}
+
 /** `<input type=file accept>` → 选择器 MIME（学习通页面常用 image 通配类型，偶尔是 `.jpg,.png` 这类扩展名）。 */
 internal fun normalizeAcceptMime(types: Array<String>?): String {
     val raw = types?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
@@ -957,7 +1246,8 @@ private class DndJsBridge(
     private val onPick: (String) -> Unit,
     private val onLog: (String) -> Unit,
     private val onToast: (String) -> Unit,
-    private val onExit: () -> Unit
+    private val onExit: () -> Unit,
+    private val onPcWork: (String) -> Unit
 ) {
     private fun trusted(): Boolean = currentUrl().contains("chaoxing.com")
 
@@ -985,6 +1275,13 @@ private class DndJsBridge(
         if (!trusted()) return
         onExit()
     }
+
+    /** 「继续答题」的移动版 URL → 原生打开电脑版作答页（失败会回退移动版）。 */
+    @JavascriptInterface
+    fun openPcWork(url: String?) {
+        if (!trusted() || url.isNullOrBlank()) return
+        onPcWork(url.take(4096))
+    }
 }
 
 /**
@@ -1004,6 +1301,12 @@ fun HomeworkScreen(
     val context = LocalContext.current
     val density = LocalDensity.current
     val imeBottomPx by ImeSettledState.bottomPx
+    // 键盘高度变化用 200ms 过渡：不再「先被键盘盖住、再整块跳上来」
+    val imeBottomDp by animateDpAsState(
+        targetValue = with(density) { imeBottomPx.toDp() },
+        animationSpec = tween(durationMillis = 200),
+        label = "imeBottom"
+    )
     val scope = rememberCoroutineScope()
     val courses by vm.courses.collectAsState()
     val semester by vm.semester.collectAsState()
@@ -1027,6 +1330,12 @@ fun HomeworkScreen(
     var detailUrl by remember { mutableStateOf("") }
     var detailLoading by remember { mutableStateOf(false) }
     var detailMenuOpen by remember { mutableStateOf(false) }
+    // 电脑版作答页（移动页只有拍照桥）：成功用电脑页，失败自动回退手机版
+    var pcMode by remember { mutableStateOf(false) }
+    var pcReady by remember { mutableStateOf(false) }
+    var pcAttemptHost by remember { mutableStateOf(0) }
+    var pcFallbackUrl by remember { mutableStateOf("") }
+    var pcProbeSeq by remember { mutableStateOf(0) }
     // 只有用户手动点刷新/重试时才提示成功/失败（自动加载不打扰）
     var manualRefresh by remember { mutableStateOf(false) }
 
@@ -1297,6 +1606,12 @@ fun HomeworkScreen(
             return
         }
         AppLog.a("作业 打开详情 ${item.title.take(20)}")
+        // 信息页是移动版：确保 UA/电脑版状态复位
+        pcMode = false
+        pcReady = false
+        pcAttemptHost = 0
+        pcFallbackUrl = ""
+        webRef?.settings?.userAgentString = HOMEWORK_UA
         detailTitle = item.title.ifBlank { "作业详情" }
         detailUrl = raw
         detailLoading = true
@@ -1312,6 +1627,11 @@ fun HomeworkScreen(
         detailMode = false
         detailLoading = false
         detailUrl = ""
+        pcMode = false
+        pcReady = false
+        pcAttemptHost = 0
+        pcFallbackUrl = ""
+        webRef?.settings?.userAgentString = HOMEWORK_UA
         jsDialog?.result?.let { runCatching { it.cancel() } }
         jsDialog = null
         AppLog.a("作业 退出详情")
@@ -1328,7 +1648,9 @@ fun HomeworkScreen(
         if (!detailMode) return
         val wv = webRef
         val u = wv?.url.orEmpty()
-        if (u.contains("doHomeWork") && wv != null) {
+        val answerPage = u.contains("/work/phone/doHomeWork") || u.contains("/work/dowork") ||
+            u.contains("/work/preview")
+        if (answerPage && wv != null) {
             wv.evaluateJavascript("window.__dndBridge ? window.__dndBridge.isDirty() : true") { raw ->
                 val dirty = raw?.trim()?.trim('"') == "true"
                 if (dirty) {
@@ -1356,12 +1678,13 @@ fun HomeworkScreen(
         exitPrompt = false
         if (!detailMode) return
         AppLog.a("作业 保存并退出")
+        val waitMs = if (pcMode) 2500L else 1600L
         runCatching {
             webRef?.evaluateJavascript("window.__dndBridge && window.__dndBridge.saveAndExit()", null)
         }
         // 页面 JS 保存后会调 exitDetail；这里再兜底一次，避免页面没有保存入口时卡住
         scope.launch {
-            delay(1600)
+            delay(waitMs)
             if (detailMode) exitDetail(true)
         }
     }
@@ -1371,6 +1694,91 @@ fun HomeworkScreen(
         AppLog.a("作业 不保存退出")
         webRef?.stopLoading()
         exitDetail(true)
+    }
+
+    // ---------------- 电脑版作答页：手机布局注入 / 换域 / 回退 ----------------
+
+    /** 给电脑版页面注入「手机布局 + 桥脚本」（桥里已包含样式注入与 iframe 适配）。 */
+    fun injectPcPage(view: WebView) {
+        val js = PC_BRIDGE_JS + "\ntry { window.__dndBridge.mobile(" + JSONObject.quote(PC_MOBILE_CSS) + "); } catch(e){}"
+        view.evaluateJavascript(js, null)
+        AppLog.a("作业 PC 手机布局已注入")
+    }
+
+    /** 电脑版不可用：切回现有手机版作答页（保底不退化，手机页原来的桥逻辑仍在）。 */
+    fun fallbackToMobile(reason: String) {
+        if (!pcMode) return
+        val target = pcFallbackUrl
+        pcMode = false
+        pcReady = false
+        AppLog.a("作业 PC 回退手机版 原因=$reason")
+        webRef?.settings?.userAgentString = HOMEWORK_UA
+        if (target.isBlank()) {
+            webRef?.stopLoading()
+            exitDetail(true)
+            return
+        }
+        toast("已切换为手机版页面")
+        webRef?.stopLoading()
+        webRef?.loadUrl(target)
+    }
+
+    /** 主域登录态/模板异常时，在备用域（与移动页同域）重试一次。 */
+    fun retryPcAltHost(): Boolean {
+        if (pcAttemptHost != 0 || pcFallbackUrl.isBlank()) return false
+        val pcUrl = toPcWorkUrl(pcFallbackUrl, PC_HOST_ALT) ?: return false
+        pcAttemptHost = 1
+        pcReady = false
+        detailLoading = true
+        AppLog.a("作业 PC 换备用域重试")
+        webRef?.loadUrl(pcUrl)
+        return true
+    }
+
+    /** 打开电脑版作答页（先主域，失败再备用域，最后回退手机版）。 */
+    fun openPcWork(mobileUrl: String) {
+        val host = if (pcAttemptHost == 0) PC_HOST_PRIMARY else PC_HOST_ALT
+        val pcUrl = toPcWorkUrl(mobileUrl, host)
+        if (pcUrl == null) {
+            AppLog.a("作业 PC 转换失败，保留手机版")
+            return
+        }
+        pcMode = true
+        pcReady = false
+        pcFallbackUrl = mobileUrl
+        detailLoading = true
+        AppLog.a("作业 PC 打开 attempt=$pcAttemptHost")
+        webRef?.settings?.userAgentString = PC_UA
+        webRef?.stopLoading()
+        webRef?.loadUrl(pcUrl)
+        // 兜底：电脑页长时间没就绪就回退手机版，避免卡在加载中
+        webRef?.postDelayed({
+            if (pcMode && !pcReady && detailLoading) fallbackToMobile("加载超时")
+        }, 12_000)
+    }
+
+    /** 入口页/未知页：探针确认是否真的可用；不能用就换域/回退。 */
+    fun probePcPage(view: WebView, reason: String) {
+        val seq = ++pcProbeSeq
+        view.evaluateJavascript(PC_PROBE_JS) { raw ->
+            if (!pcMode || pcReady || seq != pcProbeSeq) return@evaluateJavascript
+            val text: String? = runCatching {
+                val v = JSONTokener(raw ?: "").nextValue()
+                if (v is String) v else raw
+            }.getOrNull()
+            val info = text?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val qn = info?.optInt("n") ?: 0
+            val title = info?.optString("t").orEmpty()
+            AppLog.a("作业 PC 探针 q=$qn title=${title.take(16)}")
+            if (qn > 0) {
+                pcReady = true
+                detailLoading = false
+                AppLog.a("作业 PC 页类型=${pcPageKind(urlHolder.value)}")
+                injectPcPage(view)
+            } else if (!retryPcAltHost()) {
+                fallbackToMobile(reason)
+            }
+        }
     }
 
     /**
@@ -1423,10 +1831,17 @@ fun HomeworkScreen(
                 onPick = { kind -> mainHandler.post { startBridgePick(kind) } },
                 onLog = { msg -> AppLog.a("作业桥 ${msg.take(400)}") },
                 onToast = { msg -> mainHandler.post { toast(msg.take(80)) } },
-                onExit = { mainHandler.post { if (detailMode) exitDetail(true) } }
+                onExit = { mainHandler.post { if (detailMode) exitDetail(true) } },
+                onPcWork = { mobileUrl -> mainHandler.post { openPcWork(mobileUrl) } }
             ),
             "DndBridge"
         )
+        // 电脑版页面里点附件/图片的「下载」：交给系统下载器（带 Cookie，通知栏可打开）
+        setDownloadListener { url, _, contentDisposition, mimeType, _ ->
+            if (pcMode && url.startsWith("http")) {
+                enqueuePcDownload(ctx, url, contentDisposition, mimeType)
+            }
+        }
         webChromeClient = object : WebChromeClient() {
             /**
              * 页面里真正的 `<input type=file>`（附件/图片）走这里：弹 App 自己的「选择来源」
@@ -1510,6 +1925,8 @@ fun HomeworkScreen(
                 CookieManager.getInstance().flush()
                 urlHolder.value = url
                 if (url.contains("passport2.chaoxing.com") || url.contains("/login")) {
+                    // 电脑版：主域没有登录态时，先在移动页同域（api 域）重试一次，再让用户登录
+                    if (pcMode && !pcReady && retryPcAltHost()) return
                     loginNeeded = true
                     loading = false
                     loadFailed = false
@@ -1536,6 +1953,33 @@ fun HomeworkScreen(
                         loading = true
                         hashForced = false
                         view.loadUrl(HOMEWORK_URL)
+                    } else if (pcMode) {
+                        // 电脑版作答页：识别页面类型；就绪则注入手机布局，否则换域/回退手机版
+                        val kind = pcPageKind(url)
+                        when (kind) {
+                            "dowork", "preview", "prompt" -> {
+                                pcReady = true
+                                detailLoading = false
+                                AppLog.a("作业 PC 页类型=$kind")
+                                injectPcPage(view)
+                            }
+                            "task" -> view.postDelayed({
+                                // 入口页可能还在 JS 跳转：稍等，仍停在入口页再判定
+                                if (pcMode && !pcReady && pcPageKind(urlHolder.value) == "task") {
+                                    probePcPage(view, "任务页未跳转")
+                                }
+                            }, 2500)
+                            else -> {
+                                // 作答页之后的其它页面（提交结果/附件预览等）：保持当前页面，不改动
+                                if (pcReady) {
+                                    AppLog.a("作业 PC 其它页面")
+                                } else {
+                                    view.postDelayed({
+                                        if (pcMode && !pcReady) probePcPage(view, "未知页面")
+                                    }, 800)
+                                }
+                            }
+                        }
                     } else {
                         detailLoading = false
                         // 注入详情页桥：导航桥（继续答题）+ 选图/附件桥（作答页相机按钮）
@@ -1556,10 +2000,24 @@ fun HomeworkScreen(
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
+                    if (pcMode && !pcReady) {
+                        fallbackToMobile("加载失败 ${error.errorCode}")
+                        return
+                    }
                     loading = false
                     detailLoading = false
                     loadFailed = true
                     AppLog.w("dndtimetable", "作业 页面加载失败 code=${error.errorCode}")
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                errorResponse: android.webkit.WebResourceResponse
+            ) {
+                if (request.isForMainFrame && pcMode && !pcReady && errorResponse.statusCode >= 400) {
+                    if (!retryPcAltHost()) fallbackToMobile("HTTP ${errorResponse.statusCode}")
                 }
             }
 
@@ -1572,6 +2030,9 @@ fun HomeworkScreen(
                 loadFailed = true
                 detailLoading = false
                 detailMode = false
+                pcMode = false
+                pcReady = false
+                pcFallbackUrl = ""
                 fileChooserCallback?.onReceiveValue(null)
                 fileChooserCallback = null
                 pendingCaptureFile = null
@@ -1669,7 +2130,7 @@ fun HomeworkScreen(
         }
         Box(
             Modifier.weight(1f).fillMaxWidth()
-                .padding(bottom = with(density) { imeBottomPx.toDp() })
+                .padding(bottom = imeBottomDp)
         ) {
             if (!detailMode && !loginNeeded) {
                 HomeworkListBody(

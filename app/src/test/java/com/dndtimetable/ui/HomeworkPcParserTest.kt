@@ -28,6 +28,25 @@ class HomeworkPcParserTest {
     }
 
     @Test
+    fun `PC课程列表li模板解析cpi与enc`() {
+        val html = """
+        <ul>
+          <li class="course clearfix" courseId="555" clazzId="666" personId="777" enc="ffee0011">
+            <div class="course-name" title="数据结构">数据结构</div>
+          </li>
+          <li class="course clearfix" courseid="888" clazzid="999" personid="111" title="操作系统"></li>
+        </ul>
+        """.trimIndent()
+        val courses = PcHomeworkParser.parseCourseList(html)
+        assertEquals(2, courses.size)
+        assertEquals("数据结构", courses[0].name)
+        assertEquals("777", courses[0].cpi)
+        assertEquals("ffee0011", courses[0].enc)
+        assertEquals("操作系统", courses[1].name)
+        assertEquals("111", courses[1].cpi)
+    }
+
+    @Test
     fun `课程主页隐藏字段解析`() {
         val html = """<input type="hidden" name="cpi" value="999">
             <input name="workEnc" type="hidden" value="abcdef0123" />

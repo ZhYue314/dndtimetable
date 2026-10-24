@@ -322,8 +322,14 @@ object HomeworkList {
 
 // ---------------- 学习通电脑版（PC）页面解析（纯 Kotlin，可 JVM 单测） ----------------
 
-/** 电脑版课程列表解析结果。 */
-data class PcCourse(val courseId: String, val classId: String, val name: String)
+/** 电脑版课程列表解析结果（cpi=personId；enc=课程级加密串，部分模板在列表行上就有）。 */
+data class PcCourse(
+    val courseId: String,
+    val classId: String,
+    val name: String,
+    val cpi: String = "",
+    val enc: String = ""
+)
 
 /** 电脑版作业列表行（[raw] 即该作业的电脑版详情页 URL，由服务端生成）。 */
 data class PcWork(
@@ -365,9 +371,34 @@ object PcHomeworkParser {
         .replace(Regex("""\s+"""), " ")
         .trim()
 
-    /** 课程列表 HTML → 课程（从 `<a href="…stucoursemiddle?courseid=&clazzid=">` 提取）。 */
+    /**
+     * 课程列表 HTML → 课程。兼容两种模板：
+     * 1. PC 课程列表接口（POST `visit/courselistdata`）返回的 `<li class="course …" courseId=… clazzId=… personId=… enc=…>`；
+     * 2. 旧模板：`<a href="…stucoursemiddle?courseid=…&clazzid=…">课程名</a>`。
+     */
     fun parseCourseList(html: String): List<PcCourse> {
         val out = ArrayList<PcCourse>()
+        // 模板 1：<li class="course …">
+        var from = 0
+        while (true) {
+            val idx = html.indexOf("<li class=\"course ", from)
+            if (idx < 0) break
+            val end = html.indexOf("</li>", idx).let { if (it < 0) html.length else it }
+            val chunk = html.substring(idx, end)
+            from = end + 5
+            val courseId = attr(chunk, "courseId")?.takeIf { it.isNotBlank() } ?: continue
+            val classId = attr(chunk, "clazzId")?.takeIf { it.isNotBlank() } ?: continue
+            val cpi = attr(chunk, "personId").orEmpty()
+            val enc = attr(chunk, "enc").orEmpty()
+            var name = attr(chunk, "title")?.takeIf { it.isNotBlank() } ?: ""
+            if (name.isBlank()) {
+                name = Regex("""title="([^"]{2,60})"""")
+                    .findAll(chunk).map { it.groupValues[1].trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+            }
+            if (name.isBlank()) continue
+            out += PcCourse(courseId, classId, name, cpi, enc)
+        }
+        // 模板 2：旧版课程列表链接
         val anchor = Regex(
             """<a\b([^>]*)>([\s\S]*?)</a>""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
@@ -381,11 +412,11 @@ object PcHomeworkParser {
                 .find(url)?.groupValues?.get(1) ?: continue
             val classId = Regex("""clazzid=(\d+)""", RegexOption.IGNORE_CASE)
                 .find(url)?.groupValues?.get(1) ?: continue
+            if (out.any { it.courseId == courseId && it.classId == classId }) continue
             var name = attr(attrs, "title")?.takeIf { it.isNotBlank() }
                 ?: attr(attrs, "data-title")?.takeIf { it.isNotBlank() }
                 ?: htmlToText(inner)
             if (name.isBlank() || name == "课程" || name == "进入课程") {
-                // 卡片外层 div 上的 title（课程名常写在外层卡片）
                 val win = html.substring(
                     (m.range.first - 300).coerceAtLeast(0),
                     (m.range.last + 300).coerceAtMost(html.length)

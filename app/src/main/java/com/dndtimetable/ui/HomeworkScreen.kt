@@ -144,9 +144,62 @@ private const val PC_WORK_LIST_URL_ALT =
 private const val PC_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
-/** 登录页用手机 UA：passport2 会自动跳到手机版登录页 `/mlogin`（自带手机 viewport，排版适合手机）。 */
-private const val LOGIN_UA =
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+/**
+ * 电脑版登录页（`passport2.chaoxing.com/login`）的手机布局适配。
+ * 登录页本身是 PC 页面（固定宽度），这里只做「前端布局重排」：容器改自适应宽度、
+ * 左栏登录表单与右栏扫码改为上下排列、输入框/按钮撑满宽度，不更换页面版本。
+ */
+private const val PC_LOGIN_CSS = """
+html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!important;}
+body{-webkit-text-size-adjust:100%!important;padding:0!important;}
+.lg-container,.lg-container .main,.default-login-main,.default-login{width:100%!important;max-width:100%!important;min-width:0!important;box-sizing:border-box!important;}
+.lg-container{background-image:none!important;background-color:#f5f6f8!important;padding:0 16px 24px!important;}
+.main,.default-login-main{max-width:420px!important;margin:0 auto!important;padding-top:20px!important;box-shadow:none!important;background:#ffffff!important;border-radius:14px!important;}
+.dz-logo{width:180px!important;height:auto!important;margin:10px auto 14px!important;}
+.dz-logo img{width:100%!important;height:auto!important;}
+.default-login{padding:0 16px!important;}
+.lg-top{font-size:13px!important;line-height:1.6!important;}
+#leftdiv,#rightdiv{float:none!important;width:100%!important;max-width:100%!important;box-sizing:border-box!important;}
+#rightdiv{margin-top:18px!important;padding-top:14px!important;border-top:1px solid #eeeeee!important;}
+#loginInput,.lg-item,.btns-box,.clearaft{width:100%!important;box-sizing:border-box!important;}
+.lg-item input,#phone,#pwd,#validate{width:100%!important;box-sizing:border-box!important;height:44px!important;font-size:16px!important;}
+#phone,#pwd{padding-left:12px!important;border:1px solid #dddddd!important;border-radius:8px!important;background:#ffffff!important;}
+.btns-box{margin-top:14px!important;}
+#loginBtn{width:100%!important;height:44px!important;font-size:17px!important;border-radius:8px!important;}
+input#validate{max-width:100%!important;}
+#quickCode{max-width:100%!important;height:auto!important;}
+.ecode-box,.ewmDisable{width:100%!important;max-width:200px!important;margin:0 auto!important;}
+img{max-width:100%!important;height:auto!important;}
+.tips,.tipsCon{font-size:12px!important;line-height:1.6!important;}
+"""
+
+/** 登录页注入：写手机 viewport + 上方布局样式（幂等）。 */
+private const val LOGIN_ADAPT_HEAD = """(function(){try{
+var m=document.querySelector('meta[name="viewport"]');
+if(!m){m=document.createElement('meta');m.setAttribute('name','viewport');(document.head||document.documentElement).appendChild(m);}
+m.setAttribute('content','width=device-width, initial-scale=1');
+if(!document.getElementById('dnd-login-mobile')){
+var s=document.createElement('style');s.id='dnd-login-mobile';s.textContent="""
+
+private const val LOGIN_ADAPT_TAIL =
+    """;(document.head||document.documentElement).appendChild(s);}
+window.scrollTo(0,0);
+}catch(e){}})()"""
+
+/** 从 URL query 里取参数（只用于 cpi/enc 等参数，不写日志）。 */
+private fun queryParam(url: String?, name: String): String? {
+    if (url.isNullOrBlank()) return null
+    val rawQuery = runCatching { java.net.URI(url).rawQuery }.getOrNull() ?: return null
+    for (pair in rawQuery.split('&')) {
+        val idx = pair.indexOf('=')
+        val key = if (idx >= 0) pair.substring(0, idx) else pair
+        if (key != name) continue
+        val value = if (idx >= 0) pair.substring(idx + 1) else ""
+        return runCatching { java.net.URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
+            .takeIf { it.isNotBlank() }
+    }
+    return null
+}
 
 /** 电脑版页面的「手机布局」样式：隐藏电脑外壳、正文 100% 宽、编辑器/图片/表格自适应、底部操作条全宽。 */
 private const val PC_MOBILE_CSS = """
@@ -380,29 +433,90 @@ private suspend fun pcHttpGet(
     }.getOrNull()
 }
 
+/** 用系统 HTTP POST 表单请求电脑版页面（Cookie 同上）。 */
+private suspend fun pcHttpPost(
+    url: String,
+    form: Map<String, String>,
+    referer: String? = null
+): PcHttpResult? = withContext(Dispatchers.IO) {
+    runCatching {
+        val encoded = form.entries.joinToString("&") { (k, v) ->
+            java.net.URLEncoder.encode(k, "UTF-8") + "=" + java.net.URLEncoder.encode(v, "UTF-8")
+        }.toByteArray(Charsets.UTF_8)
+        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 8_000
+            readTimeout = 12_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", PC_UA)
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
+            setRequestProperty("Accept-Encoding", "identity")
+            val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
+            if (cookie.isNotBlank()) setRequestProperty("Cookie", cookie)
+            if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
+        }
+        conn.outputStream.use { it.write(encoded) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        val finalUrl = conn.url.toString()
+        runCatching { conn.disconnect() }
+        AppLog.a("作业PC POST ${urlBrief(url)} -> $code len=${body.length} final=${urlBrief(finalUrl)}")
+        PcHttpResult(code, body, finalUrl)
+    }.onFailure {
+        AppLog.w("dndtimetable", "作业PC POST ${urlBrief(url)} 异常 ${it.message?.take(60)}")
+    }.getOrNull()
+}
+
 /** 拉取电脑版全部作业：课程列表 → 每门课的课程主页（cpi/workEnc）→ 作业列表片段。 */
 private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult = withContext(Dispatchers.IO) {
-    val stamp = System.currentTimeMillis()
-    val courseUrls = listOf(
-        PC_COURSE_LIST_URL.format(stamp),
-        PC_COURSE_LIST_URL_ALT.format(stamp),
-        PC_COURSE_LIST_URL_ALT2.format(stamp)
-    )
     var courses: List<PcCourse> = emptyList()
     var loginSeen = false
     var lastError: String? = null
-    for (u in courseUrls) {
-        val r = pcHttpGet(u) ?: continue
-        if (r.finalUrl.contains("passport2.") || PcHomeworkParser.isLoginPage(r.body)) {
+    // 主路径：PC 课程列表接口（POST，返回 <li class="course …" courseId/clazzId/personId/enc>）
+    val posted = pcHttpPost(
+        "https://mooc1-1.chaoxing.com/visit/courselistdata",
+        mapOf(
+            "courseType" to "1",
+            "courseFolderId" to "0",
+            "courseFolderSize" to "-1",
+            "digest" to "_all"
+        )
+    )
+    if (posted != null) {
+        if (posted.finalUrl.contains("passport2.") || PcHomeworkParser.isLoginPage(posted.body)) {
             loginSeen = true
-            continue
+        } else {
+            courses = PcHomeworkParser.parseCourseList(posted.body)
+            if (courses.isEmpty()) {
+                lastError = "课程列表解析为空(POST code=${posted.code} len=${posted.body.length})"
+            }
         }
-        val parsed = PcHomeworkParser.parseCourseList(r.body)
-        if (parsed.isNotEmpty()) {
-            courses = parsed
-            break
+    }
+    // 兜底：GET 课程列表
+    if (courses.isEmpty() && !loginSeen) {
+        val stamp = System.currentTimeMillis()
+        val courseUrls = listOf(
+            PC_COURSE_LIST_URL.format(stamp),
+            PC_COURSE_LIST_URL_ALT.format(stamp),
+            PC_COURSE_LIST_URL_ALT2.format(stamp)
+        )
+        for (u in courseUrls) {
+            val r = pcHttpGet(u) ?: continue
+            if (r.finalUrl.contains("passport2.") || PcHomeworkParser.isLoginPage(r.body)) {
+                loginSeen = true
+                continue
+            }
+            val parsed = PcHomeworkParser.parseCourseList(r.body)
+            if (parsed.isNotEmpty()) {
+                courses = parsed
+                break
+            }
+            lastError = "课程列表解析为空(code=${r.code} len=${r.body.length})"
         }
-        lastError = "课程列表解析为空(code=${r.code} len=${r.body.length})"
     }
     if (courses.isEmpty()) {
         // 拿不到课程列表时兜底判断登录态：没有 chaoxing 的 _uid Cookie 就当作需要登录
@@ -463,30 +577,65 @@ private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult
     PcHomeworkResult(items = items)
 }
 
-/** 单门课：课程主页取 workEnc（或直接取作业列表 iframe 地址）→ 作业列表片段解析。 */
+/**
+ * 单门课：先打开课程入口页拿到 cpi + 课程级 enc，再打开老版课程主页取 `workEnc`，
+ * 最后用 `stuenc + enc` 组合请求作业列表（新版接口需要这两个参数，逐个组合试）。
+ */
 private suspend fun fetchCourseWorks(course: PcCourse): List<PcWork> {
-    val middleUrl = PC_COURSE_MIDDLE_URL.format(course.courseId, course.classId)
-    val middle = pcHttpGet(middleUrl) ?: return emptyList()
-    if (PcHomeworkParser.isLoginPage(middle.body)) return emptyList()
-    val hidden = PcHomeworkParser.parseHiddenInputs(middle.body)
-    val enc = hidden["workEnc"]?.takeIf { it.isNotBlank() }
-        ?: hidden["enc"]?.takeIf { it.isNotBlank() }
-        ?: Regex("""workEnc\s*[=:]\s*['"]([0-9a-zA-Z]{16,})['"]""")
-            .find(middle.body)?.groupValues?.get(1)
-    val urls = LinkedHashSet<String>()
-    // 新版模板：课程主页里直接带作业列表 iframe 地址（最优来源）
-    Regex("""(?:src|data-url)\s*=\s*["']([^"']*work/list\?[^"']*)["']""", RegexOption.IGNORE_CASE)
-        .find(middle.body)?.groupValues?.get(1)?.let { urls += absoluteChaoxingUrl(it) }
-    if (!enc.isNullOrBlank()) {
-        val e = java.net.URLEncoder.encode(enc, "UTF-8")
-        urls += PC_WORK_LIST_URL.format(course.courseId, course.classId, e)
-        urls += PC_WORK_LIST_URL_ALT.format(course.courseId, course.classId, e)
+    // 1) 课程入口页：服务端 302 到课程页时，query 里通常带 cpi / enc
+    val entryUrl = "https://mooc1.chaoxing.com/visit/stucoursemiddle?courseid=" + course.courseId +
+        "&clazzid=" + course.classId + "&pageHeader=6&ismooc2=1"
+    val entry = pcHttpGet(entryUrl)
+    if (entry != null && PcHomeworkParser.isLoginPage(entry.body)) return emptyList()
+    var cpi = course.cpi.ifBlank { queryParam(entry?.finalUrl, "cpi").orEmpty() }
+    var courseEnc = course.enc.ifBlank { queryParam(entry?.finalUrl, "enc").orEmpty() }
+    // 2) 老版课程主页（带 cpi/enc 才会渲染老版；里面有 workEnc 隐藏域）
+    var shell: PcHttpResult? = null
+    if (cpi.isNotBlank() && courseEnc.isNotBlank()) {
+        val shellUrl = "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=" + course.courseId +
+            "&clazzid=" + course.classId + "&cpi=" + cpi + "&enc=" + courseEnc +
+            "&t=" + System.currentTimeMillis() + "&pageHeader=6&v=0&hideHead=0"
+        shell = pcHttpGet(shellUrl, referer = entry?.finalUrl)
+        if (shell != null && PcHomeworkParser.isLoginPage(shell.body)) shell = null
     }
-    for (u in urls) {
-        val r = pcHttpGet(u, referer = middleUrl, xhr = true) ?: continue
-        if (r.code in 200..299 && !PcHomeworkParser.isLoginPage(r.body)) {
-            val works = PcHomeworkParser.parseWorkList(r.body)
-            if (works.isNotEmpty()) return works
+    val pages = (shell?.body.orEmpty() + "\n" + entry?.body.orEmpty())
+    val hidden = PcHomeworkParser.parseHiddenInputs(pages)
+    cpi = cpi.ifBlank { hidden["cpi"].orEmpty() }
+    courseEnc = courseEnc.ifBlank { hidden["enc"].orEmpty() }
+    val workEnc = hidden["workEnc"]?.takeIf { it.isNotBlank() }
+        ?: Regex("""(?:id|name)="workEnc"[^>]*value="([^"]+)"""", RegexOption.IGNORE_CASE)
+            .find(pages)?.groupValues?.get(1)
+        ?: Regex("""value="([^"]+)"[^>]*(?:id|name)="workEnc"""", RegexOption.IGNORE_CASE)
+            .find(pages)?.groupValues?.get(1)
+    AppLog.a(
+        "作业PC 课程页 ${course.name.take(12)}: entry=${entry?.code ?: "-"} shell=${shell?.code ?: "-"} " +
+            "cpi=${if (cpi.isBlank()) "无" else "有"} enc=${if (courseEnc.isBlank()) "无" else "有"} " +
+            "workEnc=${if (workEnc.isNullOrBlank()) "无" else "有"} 隐藏域=${hidden.keys.take(10)}"
+    )
+    if (workEnc.isNullOrBlank()) return emptyList()
+    // 3) 作业列表：stuenc/enc 组合逐个试（新版接口需要 stuenc + enc）
+    val combos = listOf(
+        "stuenc=课程enc&enc=workEnc" to (courseEnc to workEnc),
+        "stuenc=workEnc&enc=workEnc" to (workEnc to workEnc),
+        "stuenc=课程enc&enc=课程enc" to (courseEnc to courseEnc),
+        "仅enc=workEnc" to ("" to workEnc)
+    )
+    val paths = listOf(
+        "https://mooc1.chaoxing.com/mooc2/work/list",
+        "https://mooc1.chaoxing.com/mooc-ans/mooc2/work/list"
+    )
+    for (path in paths) {
+        for ((label, pair) in combos) {
+            val (stu, encValue) = pair
+            val q = StringBuilder("courseId=").append(course.courseId).append("&classId=").append(course.classId)
+            if (cpi.isNotBlank()) q.append("&cpi=").append(cpi)
+            q.append("&ut=s")
+            if (stu.isNotBlank()) q.append("&stuenc=").append(java.net.URLEncoder.encode(stu, "UTF-8"))
+            if (encValue.isNotBlank()) q.append("&enc=").append(java.net.URLEncoder.encode(encValue, "UTF-8"))
+            val r = pcHttpGet(path + "?" + q, referer = shell?.finalUrl ?: entry?.finalUrl, xhr = true) ?: continue
+            val hasWork = r.body.contains("work/task")
+            AppLog.a("作业PC 作业列表 ${urlBrief(path)} [$label] -> ${r.code} len=${r.body.length} hasWork=$hasWork")
+            if (r.code in 200..299 && hasWork) return PcHomeworkParser.parseWorkList(r.body)
         }
     }
     return emptyList()
@@ -775,12 +924,20 @@ fun HomeworkScreen(
         }
     }
 
-    /** 打开学习通登录页（手机版 /mlogin，排版适配手机；登录完成后自动刷新列表或回到作答页）。 */
+    /** 给电脑版登录页注入手机布局（PC 页面，只重排前端样式，不换手机版页面）。 */
+    fun injectLoginPage(view: WebView) {
+        val js = LOGIN_ADAPT_HEAD + JSONObject.quote(PC_LOGIN_CSS) + LOGIN_ADAPT_TAIL
+        view.evaluateJavascript(js, null)
+        view.postDelayed({ runCatching { view.evaluateJavascript(js, null) } }, 600)
+        AppLog.a("作业 登录页手机布局已注入")
+    }
+
+    /** 打开学习通登录页（电脑版页面 + 手机布局适配；登录完成后自动刷新列表或回到作答页）。 */
     fun openLogin() {
         val wv = webRef ?: return
         if (wv.url.orEmpty().contains("passport2.chaoxing.com")) return
-        AppLog.a("作业 打开学习通登录页")
-        wv.settings.userAgentString = LOGIN_UA
+        AppLog.a("作业 打开电脑版登录页")
+        wv.settings.userAgentString = PC_UA
         loginResumeDetail = detailMode && detailUrl.isNotBlank()
         wv.loadUrl(pcLoginUrl(PC_HOME_URL))
     }
@@ -1143,6 +1300,7 @@ fun HomeworkScreen(
                     loadFailed = false
                     detailLoading = false
                     view.scrollTo(0, 0)
+                    injectLoginPage(view)
                     AppLog.a("作业 需要登录")
                     if (manualRefresh) {
                         manualRefresh = false

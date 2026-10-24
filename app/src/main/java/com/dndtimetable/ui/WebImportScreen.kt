@@ -96,6 +96,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
@@ -125,6 +126,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -267,7 +269,7 @@ fun WebImportScreen(vm: MainViewModel, onBack: () -> Unit) {
         msg = null
         wv.evaluateJavascript(EXTRACT_GRID_JS) { raw ->
             if (raw.isNullOrBlank() || raw == "null" || raw == "[]") {
-                msg = "未找到表格：先登录并进入「个人课表」页，再点导入"
+                msg = "未找到表格：先登录并进入教务系统的「理论课表」页，再点导入"
             } else {
                 lastGrid = raw
                 vm.previewWebTables(raw) { res, err -> if (res == null) msg = err ?: "解析失败" else preview = res }
@@ -275,58 +277,109 @@ fun WebImportScreen(vm: MainViewModel, onBack: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        AppHeader("教务网页导入", onBack)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(url, { url = it }, label = { Text("网址") }, singleLine = true, modifier = Modifier.weight(1f))
-            Button({
-                val u = url.trim()
-                if (u.isNotBlank()) {
-                    vm.setJiaowuUrl(u)
-                    webRef?.loadUrl(u)
+    // 页面空白/错乱时切换 UA；文案显示「点一下会切到哪个版本」
+    fun toggleUa() {
+        desktopUa = !desktopUa
+        webRef?.settings?.userAgentString = if (desktopUa) DESKTOP_UA else null
+        webRef?.reload()
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            // 顶部固定区：标题 / 网址 / 网址下方小字提示（抓取后同一行换成结果消息 + 低频操作）
+            Column(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AppHeader("教务网页导入", onBack)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(url, { url = it }, label = { Text("网址") }, singleLine = true, modifier = Modifier.weight(1f))
+                    Button({
+                        val u = url.trim()
+                        if (u.isNotBlank()) {
+                            msg = null
+                            vm.setJiaowuUrl(u)
+                            webRef?.loadUrl(u)
+                        }
+                    }) { Text("打开") }
                 }
-            }) { Text("打开") }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button({ extract() }, Modifier.weight(1f)) { Text("导入当前页面课表") }
-            // 页面空白/错乱时切换 UA；窗口紧张，按钮短文案
-            TextButton({
-                desktopUa = !desktopUa
-                webRef?.settings?.userAgentString = if (desktopUa) DESKTOP_UA else null
-                webRef?.reload()
-            }) { Text(if (desktopUa) "手机版" else "桌面版", fontSize = 12.sp) }
-            // 各校页面结构差异大：抓取结果可一键复制，缺课时粘给作者就能按真实结构适配
-            if (lastGrid.isNotBlank()) TextButton({
-                AppLog.a("教务网页导入 复制抓取结果")
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("dndtimetable webimport", lastGrid))
-                msg = "已复制页面表格文本"
-            }) { Text("复制", fontSize = 12.sp) }
-            if (msg?.startsWith("导入成功") == true) TextButton({ onBack() }) { Text("去课表", fontSize = 12.sp) }
-        }
-        msg?.let { Text(it, fontSize = 12.sp, color = if (it.startsWith("导入成功")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
-        AndroidView(
-            factory = { ctx ->
-                android.webkit.WebView(ctx).apply {
-                    // HyperOS 4/Android 17 + WebView 151：硬件层会让整个应用窗口变白（连 Compose 文字一起消失），
-                    // 软件层渲染可正常显示；教务登录页简单，性能足够。见项目书 04-progress §3.3-C
-                    setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.useWideViewPort = true
-                    settings.loadWithOverviewMode = true
-                    settings.setSupportZoom(true)
-                    settings.builtInZoomControls = true
-                    settings.displayZoomControls = false
-                    settings.userAgentString = DESKTOP_UA
-                    webViewClient = android.webkit.WebViewClient()
-                    webRef = this
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val ok = msg?.startsWith("导入成功") == true
+                    Text(
+                        msg ?: "请进入教务系统中的理论课表页",
+                        fontSize = 12.sp,
+                        color = when {
+                            msg == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            ok -> MaterialTheme.colorScheme.primary
+                            msg?.startsWith("已复制") == true -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> MaterialTheme.colorScheme.error
+                        },
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    // 各校页面结构差异大：抓取结果可一键复制，缺课时粘给作者就能按真实结构适配
+                    if (lastGrid.isNotBlank()) TextButton({
+                        AppLog.a("教务网页导入 复制抓取结果")
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("dndtimetable webimport", lastGrid))
+                        msg = "已复制页面表格文本"
+                    }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("复制", fontSize = 12.sp) }
+                    if (ok) TextButton({ onBack() }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text("去课表", fontSize = 12.sp)
+                    }
                 }
-            },
-            // 离开本页即清网页缓存（教务门户图片能攒十几 MB）；登录态在 Cookie/LocalStorage，不清
-            onRelease = { wv -> wv.clearCache(true); wv.destroy() },
-            modifier = Modifier.fillMaxWidth().weight(1f)
-        )
+            }
+            // 网页与作业页一致：左右到边、向下延伸到底，能从悬浮胶囊后面滚过（有效显示区域最大化）
+            AndroidView(
+                factory = { ctx ->
+                    android.webkit.WebView(ctx).apply {
+                        // HyperOS 4/Android 17 + WebView 151：硬件层会让整个应用窗口变白（连 Compose 文字一起消失），
+                        // 软件层渲染可正常显示；教务登录页简单，性能足够。见项目书 04-progress §3.3-C
+                        setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.setSupportZoom(true)
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+                        settings.userAgentString = DESKTOP_UA
+                        webViewClient = android.webkit.WebViewClient()
+                        webRef = this
+                    }
+                },
+                // 离开本页即清网页缓存（教务门户图片能攒十几 MB）；登录态在 Cookie/LocalStorage，不清
+                onRelease = { wv -> wv.clearCache(true); wv.destroy() },
+                modifier = Modifier.fillMaxWidth().weight(1f)
+            )
+        }
+
+        // 悬浮操作胶囊：与底部导航同款（40dp 边距 / 58dp 高 / 18dp 圆角），只占胶囊本身、四周透明，
+        // 网页从它后面滚过；「导入 / 桌面版」从顶部挪到这里，把上方空间让给网页
+        Surface(
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .padding(start = 40.dp, end = 40.dp, bottom = 20.dp)
+                .fillMaxWidth()
+                .height(58.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 2.dp,
+            shadowElevation = 8.dp
+        ) {
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button({ extract() }, Modifier.weight(1f).height(40.dp)) { Text("导入当前页面课表") }
+                TextButton(
+                    { toggleUa() },
+                    Modifier.height(40.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp)
+                ) { Text(if (desktopUa) "手机版" else "桌面版", fontSize = 12.sp) }
+            }
+        }
     }
 
     preview?.let { res ->

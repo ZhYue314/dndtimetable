@@ -208,38 +208,37 @@ private fun queryParam(url: String?, name: String): String? {
 }
 
 /** 电脑版页面的「手机布局」样式：隐藏电脑外壳、正文 100% 宽、编辑器/图片/表格自适应、底部操作条全宽。 */
-private const val PC_MOBILE_CSS = """
-html,body{max-width:100%!important;overflow-x:hidden!important;}
-body{-webkit-text-size-adjust:100%!important;}
-img,video,table{max-width:100%!important;}
-img{height:auto!important;}
-header,nav,footer,#header,#footer,.header,.footer,.nav,.navbar,.topbar,.top-bar,.mark_head,.mark_footer,.breadcrumb,.crumb,.sub_nav,.top_nav,.subNav,.topNav{display:none!important;}
+private const val PC_MOBILE_CSS = """*{-webkit-tap-highlight-color:transparent!important;}
+html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!important;background:#f5f6f8!important;}
+body{-webkit-text-size-adjust:100%!important;font-size:15.5px!important;color:#333333!important;padding:10px 0 96px!important;box-sizing:border-box!important;}
+img,video{max-width:100%!important;height:auto!important;border-radius:6px!important;}
+table{width:100%!important;max-width:100%!important;table-layout:fixed!important;}
+header,nav,footer,#header,#footer,.header,.footer,.nav,.navbar,.topbar,.top-bar,.mark_head,.mark_footer,.mark_title,.breadcrumb,.crumb,.sub_nav,.top_nav,.subNav,.topNav,.rightNav,.sidebar,.aside,.paddingTop,.pcHeader,.pc-header{display:none!important;}
 [class*="downloadApp"],[class*="download-app"],[class*="appDownload"],[class*="app-download"],[class*="qrcode"]{display:none!important;}
-#main,.main,.wrap,.wrapper,.container,.content,#content,.mark_content,.mark_body,.mark_table,.questionWrap,.questionWrapper,.questions,.TiMu,.questionLi,.singleQuesId,.zyContent{width:100%!important;max-width:100%!important;min-width:0!important;box-sizing:border-box!important;}
-.mark_name,.TiMu .mark_name,.questionLi h3{font-size:16px!important;line-height:1.6!important;}
-.answer_p,.stem_answer,.stem_answer .clearfix,.answerList,.optionList{word-break:break-word!important;overflow-wrap:anywhere!important;}
-input,textarea,select{font-size:16px!important;}
-textarea{min-height:120px!important;max-width:100%!important;box-sizing:border-box!important;}
-.edui-editor,.edui-editor-toolbarbox,.edui-editor-iframeholder{width:100%!important;max-width:100%!important;box-sizing:border-box!important;}
-.edui-editor{min-height:300px!important;}
-.edui-editor-iframeholder{height:240px!important;min-height:240px!important;}
-.edui-editor-iframeholder iframe,iframe[id^="ueditor"]{width:100%!important;height:240px!important;min-height:240px!important;border:0!important;}
-.edui-editor{box-sizing:border-box!important;overflow:hidden!important;border-radius:8px!important;max-width:calc(100% - 16px)!important;margin-left:auto!important;margin-right:auto!important;}
-.edui-editor-iframeholder{box-sizing:border-box!important;overflow:hidden!important;}
-.edui-editor-toolbarbox,.edui-toolbar{height:auto!important;max-height:none!important;overflow:visible!important;white-space:normal!important;}
+.questionLi,.TiMu,.singleQuesId,.mark_content,.mark_body,.questions,.questionWrap,.questionWrapper{width:100%!important;max-width:100%!important;min-width:0!important;box-sizing:border-box!important;margin:0 0 14px!important;padding:0!important;background:#ffffff!important;border-radius:12px!important;overflow:hidden!important;}
+.questionLi:first-child,.TiMu:first-child{margin-top:0!important;}
+.mark_name,.TiMu .mark_name,.questionLi h3{font-size:16.5px!important;line-height:1.7!important;font-weight:600!important;color:#171717!important;margin:0!important;padding:16px 16px 10px!important;background:#ffffff!important;}
+.qtContent,.stem_answer,.answerList,.optionList{width:100%!important;box-sizing:border-box!important;font-size:15.5px!important;line-height:1.85!important;color:#333333!important;padding:0 16px!important;word-break:break-word!important;overflow-wrap:anywhere!important;}
+.stem_answer .clearfix,.answerList>li,.optionList>li{display:block!important;width:100%!important;box-sizing:border-box!important;margin:10px 0!important;padding:12px 14px!important;background:#f7f9fc!important;border:1px solid #e8eef7!important;border-radius:10px!important;font-size:15.5px!important;line-height:1.7!important;min-height:46px!important;}
+.stem_answer .clearfix:active,.answerList>li:active,.optionList>li:active{background:#eef4ff!important;}
+.num_option{display:inline-block!important;min-width:26px!important;height:26px!important;line-height:26px!important;text-align:center!important;border-radius:50%!important;background:#e8f0ff!important;color:#3A6FF7!important;font-weight:600!important;margin-right:8px!important;font-size:14px!important;}
+.answer_p{display:inline!important;}
+.edui-editor{width:calc(100% - 32px)!important;max-width:calc(100% - 32px)!important;margin:12px 16px!important;border:1px solid #dbe3ef!important;border-radius:10px!important;overflow:hidden!important;background:#ffffff!important;box-sizing:border-box!important;}
+.edui-editor-toolbarbox,.edui-toolbar{height:auto!important;max-height:none!important;overflow:visible!important;white-space:normal!important;background:#f8fafd!important;border-bottom:1px solid #eef2f8!important;}
 .edui-toolbar>div{float:none!important;display:inline-block!important;vertical-align:middle!important;}
-.dnd-qnav{position:fixed!important;top:0!important;left:0!important;right:0!important;z-index:2147483000!important;display:flex!important;gap:6px!important;align-items:center!important;padding:6px 10px!important;background:#ffffff!important;border-bottom:1px solid #eeeeee!important;overflow-x:auto!important;box-sizing:border-box!important;}
+.edui-editor-iframeholder{width:100%!important;max-width:100%!important;height:260px!important;min-height:260px!important;box-sizing:border-box!important;overflow:hidden!important;}
+.edui-editor-iframeholder iframe,iframe[id^="ueditor"]{width:100%!important;height:260px!important;min-height:260px!important;border:0!important;background:#ffffff!important;}
+textarea,input[type="text"],input[type="number"],input[type="password"]{display:block!important;width:calc(100% - 32px)!important;max-width:calc(100% - 32px)!important;box-sizing:border-box!important;margin:10px 16px 16px!important;padding:10px 14px!important;font-size:16px!important;line-height:1.6!important;color:#222222!important;background:#ffffff!important;border:1px solid #dbe3ef!important;border-radius:10px!important;min-height:48px!important;}
+textarea{min-height:150px!important;}
+[module="insertAttach"],.insertAttach,.attachList,.attachment{max-width:calc(100% - 32px)!important;margin:10px 16px!important;padding:10px 12px!important;background:#f7f9fc!important;border:1px solid #e8eef7!important;border-radius:10px!important;box-sizing:border-box!important;}
+.dnd-qnav{position:fixed!important;top:0!important;left:0!important;right:0!important;z-index:99999!important;display:flex!important;gap:8px!important;align-items:center!important;padding:8px 12px!important;background:#ffffff!important;border-bottom:1px solid #e8eef7!important;box-shadow:0 2px 8px rgba(0,0,0,0.04)!important;overflow-x:auto!important;box-sizing:border-box!important;}
 .dnd-qnav-title{flex:0 0 auto!important;font-size:13px!important;color:#888888!important;margin-right:2px!important;}
-.dnd-qnav a,.dnd-qnav button,.dnd-qnav span:not(.dnd-qnav-title),.dnd-qnav li{flex:0 0 auto!important;display:inline-block!important;min-width:38px!important;height:34px!important;line-height:32px!important;text-align:center!important;border:1px solid #d6e0f5!important;border-radius:17px!important;color:#3A6FF7!important;font-size:15px!important;background:#ffffff!important;text-decoration:none!important;list-style:none!important;margin:0!important;padding:0 6px!important;}
-.dnd-qnav li a{display:block!important;color:#3A6FF7!important;text-decoration:none!important;line-height:32px!important;}
-body.dnd-has-qnav{padding-top:52px!important;}
-iframe[id^="ueditor"]{width:100%!important;max-width:100%!important;}
-table{max-width:100%!important;}
-.dnd-bar{left:0!important;right:0!important;bottom:0!important;width:100%!important;max-width:100%!important;box-sizing:border-box!important;padding:8px 12px!important;z-index:2147483000!important;display:flex!important;gap:8px!important;justify-content:flex-end!important;background:#ffffff!important;border-top:1px solid #eeeeee!important;}
-.dnd-bar input,.dnd-bar button,.dnd-bar a{min-height:40px!important;font-size:16px!important;}
-body.dnd-has-bar{padding-bottom:84px!important;}
-.attachment,.insertAttach,.attachList{max-width:100%!important;}
-"""
+.dnd-qnav a,.dnd-qnav button,.dnd-qnav span:not(.dnd-qnav-title),.dnd-qnav li{flex:0 0 auto!important;display:inline-block!important;min-width:36px!important;height:34px!important;line-height:34px!important;text-align:center!important;border:1px solid #d6e0f5!important;border-radius:17px!important;color:#3A6FF7!important;font-size:15px!important;background:#ffffff!important;text-decoration:none!important;list-style:none!important;margin:0!important;padding:0 8px!important;}
+.dnd-qnav li a{display:block!important;color:#3A6FF7!important;text-decoration:none!important;line-height:34px!important;}
+body.dnd-has-qnav{padding-top:62px!important;}
+.dnd-submit{position:fixed!important;right:16px!important;bottom:24px!important;z-index:99999!important;min-width:104px!important;height:48px!important;line-height:48px!important;text-align:center!important;border-radius:24px!important;background:linear-gradient(90deg,#5B8DFF,#4A6BFF)!important;color:#ffffff!important;font-size:17px!important;font-weight:600!important;box-shadow:0 6px 16px rgba(58,111,247,0.35)!important;cursor:pointer!important;letter-spacing:1px!important;}
+.fix-bottom,.bottomBar,.bottom-bar,.submitBar,.sub_btn,.bottom_btn{left:0!important;right:0!important;bottom:0!important;width:100%!important;max-width:100%!important;box-sizing:border-box!important;padding:8px 12px!important;z-index:90000!important;display:flex!important;gap:8px!important;justify-content:flex-end!important;background:#ffffff!important;border-top:1px solid #eef2f8!important;box-shadow:0 -2px 8px rgba(0,0,0,0.04)!important;}
+.fix-bottom input,.fix-bottom button,.fix-bottom a,.bottomBar input,.bottomBar button,.bottomBar a{min-height:44px!important;font-size:16px!important;border-radius:22px!important;padding:0 18px!important;}"""
 
 /**
  * 电脑版作答页注入脚本（每页注入一次）：
@@ -440,7 +439,7 @@ private const val PC_BRIDGE_JS = """(function(){
         cap.id = 'dnd-submit';
         cap.className = 'dnd-submit';
         cap.textContent = '提交';
-        cap.onclick = function(ev){ try { if (ev) ev.stopPropagation(); el.click(); } catch(e){} };
+        cap.onclick = function(ev){ try { if (ev) ev.stopPropagation(); if (window.DndBridge && window.DndBridge.submitWork) { window.DndBridge.submitWork(); } else { el.click(); } } catch(e){} };
         d.body.appendChild(cap);
         try { el.style.display = 'none'; } catch(e){}
         log('提交按钮已改为悬浮胶囊 doc=' + di + ' tag=' + el.tagName + ' cls=' + String(el.className || '').slice(0, 40));
@@ -1003,7 +1002,8 @@ private class DndJsBridge(
     private val currentUrl: () -> String,
     private val onLog: (String) -> Unit,
     private val onToast: (String) -> Unit,
-    private val onExit: () -> Unit
+    private val onExit: () -> Unit,
+    private val onSubmit: () -> Unit
 ) {
     private fun trusted(): Boolean = currentUrl().contains("chaoxing.com")
 
@@ -1024,6 +1024,13 @@ private class DndJsBridge(
     fun exitDetail() {
         if (!trusted()) return
         onExit()
+    }
+
+    /** 网页里的「提交」胶囊被点击：交给 App 先弹原生确认，再代为点击网页提交按钮。 */
+    @JavascriptInterface
+    fun submitWork() {
+        if (!trusted()) return
+        onSubmit()
     }
 }
 
@@ -1086,6 +1093,8 @@ fun HomeworkScreen(
     var pickPrompt by remember { mutableStateOf<PickPrompt?>(null) }
     // 作答中返回：先问「保存并退出 / 不保存 / 取消」
     var exitPrompt by remember { mutableStateOf(false) }
+    // 提交确认（网页提交按钮已改为悬浮胶囊，确认走 App 原生对话框）
+    var submitPrompt by remember { mutableStateOf(false) }
     // 页面 JS confirm（提交确认/退出确认等）转成 App 原生对话框
     var jsDialog by remember { mutableStateOf<JsConfirmState?>(null) }
     val urlHolder = remember { UrlHolder() }
@@ -1312,12 +1321,16 @@ fun HomeworkScreen(
         if (refreshList) refresh()
     }
 
-    /** 给电脑版作答页注入「手机布局 + 桥脚本」（桥里已包含样式注入与 iframe 适配）。 */
-    fun injectPcPage(view: WebView) {
-        val js = PC_BRIDGE_JS + "\ntry { window.__dndBridge.mobile(" +
-            JSONObject.quote(PC_MOBILE_CSS) + "); } catch(e){}"
-        view.evaluateJavascript(js, null)
-        AppLog.a("作业 PC 手机布局已注入")
+    /** 给电脑版作答页注入「手机布局 + 桥脚本」，注入完成（页面已有布局样式）后回调 onReady。 */
+    fun injectPcPage(view: WebView, onReady: (() -> Unit)? = null) {
+        val js = PC_BRIDGE_JS +
+            "\ntry { window.__dndBridge.mobile(" + JSONObject.quote(PC_MOBILE_CSS) + "); } catch(e){}" +
+            "\ntry { window.__dndBridge.ensureQnav(); window.__dndBridge.ensureSubmit(); } catch(e){}" +
+            "\n!!(document.getElementById('dnd-pc-mobile'))"
+        view.evaluateJavascript(js) { raw ->
+            AppLog.a("作业 PC 手机布局已注入 ready=${raw?.trim()}")
+            onReady?.invoke()
+        }
     }
 
     /** 作答页不可用：提示并回列表（不再回退手机网页端）。 */
@@ -1343,12 +1356,24 @@ fun HomeworkScreen(
             AppLog.a("作业 PC 探针 q=$qn title=${title.take(16)}")
             if (qn > 0) {
                 detailReady = true
-                detailLoading = false
-                injectPcPage(view)
+                injectPcPage(view) {
+                    view.postDelayed({ if (detailMode) detailLoading = false }, 250)
+                }
             } else {
                 failDetail("页面无可作答内容")
             }
         }
+    }
+
+    /** 提交作业：先点网页提交按钮，再自动点击网页自己的确认弹层（用户已在原生对话框确认过）。 */
+    fun doSubmit() {
+        val wv = webRef ?: return
+        val clickJs = """(function(){try{var els=document.querySelectorAll('a,button,input');for(var i=0;i<els.length;i++){var e=els[i];var cl=String(e.className||'');var t=String(e.textContent||e.value||'').replace(/\s+/g,'');if(/completeBtn|submitBtn|btnSubmit/i.test(cl)||t==='提交'||t==='提交作业'){try{e.click();return 'ok';}catch(x){}}}return 'notfound';}catch(err){return 'err';}})()"""
+        wv.evaluateJavascript(clickJs) { r -> AppLog.a("作业 点网页提交 ${r?.take(20)}") }
+        wv.postDelayed({
+            val confirmJs = """(function(){try{var sels=['#popok','.popok','.pop_ok','.confirm','.layui-layer-btn0','.okBtn'];for(var s=0;s<sels.length;s++){var el=document.querySelector(sels[s]);if(el){try{el.click();return 'sel';}catch(e){}}}var els=document.querySelectorAll('a,button,span,div');for(var i=0;i<els.length;i++){var e=els[i];var t=String(e.textContent||e.value||'').replace(/\s+/g,'');if((t==='确定'||t==='确认'||t==='确认提交')&&e.offsetParent!==null&&e.offsetHeight<60){try{e.click();return 'txt';}catch(x){}}}return 'nodialog';}catch(err){return 'err';})()"""
+            wv.evaluateJavascript(confirmJs) { r2 -> AppLog.a("作业 提交确认处理 ${r2?.take(20)}") }
+        }, 900)
     }
 
     /** 返回：没作答直接退出；作答页写过内容才弹「保存并退出 / 不保存 / 取消」。 */
@@ -1491,7 +1516,8 @@ fun HomeworkScreen(
                 currentUrl = { urlHolder.value },
                 onLog = { msg -> AppLog.a("作业桥 ${msg.take(2000)}") },
                 onToast = { msg -> mainHandler.post { toast(msg.take(80)) } },
-                onExit = { mainHandler.post { if (detailMode) exitDetail(true) } }
+                onExit = { mainHandler.post { if (detailMode) exitDetail(true) } },
+                onSubmit = { mainHandler.post { submitPrompt = true } }
             ),
             "DndBridge"
         )
@@ -1622,9 +1648,9 @@ fun HomeworkScreen(
                         "dowork", "preview", "prompt" -> {
                             detailReady = true
                             AppLog.a("作业 PC 页类型=${pcPageKind(url)} host=${urlBrief(url)}")
-                            injectPcPage(view)
-                            // 先注入手机布局再显示，避免未样式化的电脑页闪一帧
-                            view.postDelayed({ if (detailMode) detailLoading = false }, 300)
+                            injectPcPage(view) {
+                                view.postDelayed({ if (detailMode) detailLoading = false }, 250)
+                            }
                         }
                         "task" -> view.postDelayed({
                             // 入口页可能还在服务端跳转：稍等，仍停在入口页再判定
@@ -1876,6 +1902,24 @@ fun HomeworkScreen(
             SheetRow("取消") { exitPrompt = false }
             Spacer(Modifier.height(20.dp))
         }
+    }
+
+    // 提交确认（网页提交按钮已改为悬浮胶囊，确认走 App 原生对话框）
+    if (submitPrompt) {
+        AlertDialog(
+            onDismissRequest = { submitPrompt = false },
+            title = { Text("提交作业") },
+            text = { Text("提交后不能再修改，确定提交吗？") },
+            confirmButton = {
+                TextButton({
+                    submitPrompt = false
+                    doSubmit()
+                }) { Text("提交") }
+            },
+            dismissButton = {
+                TextButton({ submitPrompt = false }) { Text("取消") }
+            }
+        )
     }
 
     // 页面 confirm（提交确认/退出确认等）转成 App 原生对话框

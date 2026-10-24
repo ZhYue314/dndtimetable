@@ -78,6 +78,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -223,7 +224,12 @@ textarea{min-height:120px!important;max-width:100%!important;box-sizing:border-b
 .edui-editor{min-height:300px!important;}
 .edui-editor-iframeholder{height:240px!important;min-height:240px!important;}
 .edui-editor-iframeholder iframe,iframe[id^="ueditor"]{width:100%!important;height:240px!important;min-height:240px!important;}
-.edui-toolbar{overflow-x:auto!important;overflow-y:hidden!important;white-space:nowrap!important;}
+.edui-editor-toolbarbox,.edui-toolbar{height:auto!important;max-height:none!important;overflow:visible!important;white-space:normal!important;}
+.edui-toolbar>div{float:none!important;display:inline-block!important;vertical-align:middle!important;}
+.dnd-qnav{position:fixed!important;top:0!important;left:0!important;right:0!important;z-index:2147483000!important;display:flex!important;gap:6px!important;align-items:center!important;padding:6px 10px!important;background:#ffffff!important;border-bottom:1px solid #eeeeee!important;overflow-x:auto!important;box-sizing:border-box!important;}
+.dnd-qnav-title{flex:0 0 auto!important;font-size:13px!important;color:#888888!important;margin-right:2px!important;}
+.dnd-qnav a,.dnd-qnav button,.dnd-qnav span:not(.dnd-qnav-title){flex:0 0 auto!important;display:inline-block!important;min-width:38px!important;height:34px!important;line-height:32px!important;text-align:center!important;border:1px solid #d6e0f5!important;border-radius:17px!important;color:#3A6FF7!important;font-size:15px!important;background:#ffffff!important;text-decoration:none!important;}
+body.dnd-has-qnav{padding-top:52px!important;}
 iframe[id^="ueditor"]{width:100%!important;max-width:100%!important;}
 table{max-width:100%!important;}
 .dnd-bar{left:0!important;right:0!important;bottom:0!important;width:100%!important;max-width:100%!important;box-sizing:border-box!important;padding:8px 12px!important;z-index:2147483000!important;display:flex!important;gap:8px!important;justify-content:flex-end!important;background:#ffffff!important;border-top:1px solid #eeeeee!important;}
@@ -320,6 +326,46 @@ private const val PC_BRIDGE_JS = """(function(){
     } catch(e){ return false; }
   };
 
+  // 题号导航置顶：把页面右侧的题号选择条搬到网页顶部固定（样式见 PC_MOBILE_CSS 的 .dnd-qnav）
+  D.qnav = function(){
+    try {
+      if (!document.body) return;
+      if (document.getElementById('dnd-qnav')) return;
+      var best = null, bestCount = 0;
+      var cands = document.querySelectorAll('div,ul,ol,section');
+      for (var i = 0; i < cands.length; i++) {
+        var el = cands[i];
+        if (el === document.body) continue;
+        var kids = el.children;
+        if (!kids || kids.length < 2 || kids.length > 30) continue;
+        var cnt = 0;
+        for (var j = 0; j < kids.length; j++) {
+          var c = kids[j];
+          var t = String(c.textContent || '').replace(/\s+/g, '');
+          if (!/^\d{1,3}$/.test(t)) continue;
+          var isNav = c.tagName === 'A' || c.tagName === 'BUTTON' ||
+            (c.getAttribute && (c.getAttribute('onclick') || c.getAttribute('href')));
+          if (isNav) cnt++;
+        }
+        if (cnt >= 2 && cnt > bestCount) { best = el; bestCount = cnt; }
+      }
+      if (!best) { log('题号导航未找到'); return; }
+      var host = best.parentNode;
+      var bar = document.createElement('div');
+      bar.id = 'dnd-qnav';
+      bar.className = 'dnd-qnav';
+      var title = document.createElement('span');
+      title.className = 'dnd-qnav-title';
+      title.textContent = '题目';
+      bar.appendChild(title);
+      while (best.firstChild) bar.appendChild(best.firstChild);
+      document.body.insertBefore(bar, document.body.firstChild);
+      if (host && host !== document.body) { host.style.display = 'none'; }
+      document.body.classList.add('dnd-has-qnav');
+      log('题号导航已置顶 count=' + bestCount + ' host=' + (host && host.className ? String(host.className).slice(0, 60) : '-'));
+    } catch(e) { log('题号导航异常 ' + e); }
+  };
+
   D.mobile = function(css){
     try {
       var m = document.querySelector('meta[name="viewport"]');
@@ -336,7 +382,8 @@ private const val PC_BRIDGE_JS = """(function(){
         (document.head || document.documentElement).appendChild(s);
       }
       setTimeout(function(){ try { D.fit(); } catch(e){} }, 800);
-      setTimeout(function(){ try { D.fit(); } catch(e){} }, 2500);
+      setTimeout(function(){ try { D.fit(); D.qnav(); } catch(e){} }, 2500);
+      setTimeout(function(){ try { D.qnav(); } catch(e){} }, 5000);
       if (!D.watchTimer) {
         var n = 0;
         D.watchTimer = setInterval(function(){
@@ -1198,6 +1245,17 @@ fun HomeworkScreen(
         }
     }
 
+    /** 点悬浮「提交」：等价于点页面自己的提交按钮（确认框由页面 confirm → 原生对话框继续）。 */
+    fun submitFromPage() {
+        val wv = webRef ?: return
+        val js = """(function(){try{var els=document.querySelectorAll('a,button,input,div,span');for(var i=0;i<els.length;i++){var e=els[i];var oc='';try{oc=e.getAttribute('onclick')||'';}catch(x){}if(oc.indexOf('btnBlueSubmit')>=0){try{e.click();}catch(y){}return 'onclick';}var t=String(e.textContent||e.value||'').replace(/\s+/g,'');if((t==='提交'||t==='提交作业')&&e.offsetWidth>0&&e.offsetHeight>0&&e.offsetHeight<80){try{e.click();}catch(z){}return 'text';}}return 'notfound';}catch(err){return 'err';}})()"""
+        wv.evaluateJavascript(js) { raw ->
+            val r = raw?.trim()?.trim('"').orEmpty()
+            AppLog.a("作业 点提交结果 $r")
+            if (r == "notfound") toast("没找到页面提交按钮")
+        }
+    }
+
     /** 返回：没作答直接退出；作答页写过内容才弹「保存并退出 / 不保存 / 取消」。 */
     fun requestExit() {
         if (!detailMode) return
@@ -1672,6 +1730,24 @@ fun HomeworkScreen(
                     else -> Modifier.align(Alignment.BottomStart).size(1.dp)
                 }
             )
+            // 作答页悬浮「提交」胶囊（页面自己的提交按钮在手机上可能看不到；点它等价于点页面提交）
+            if (detailMode && detailReady && imeBottomPx == 0 && !exitPrompt) {
+                Box(
+                    Modifier.align(Alignment.BottomEnd)
+                        .padding(end = 20.dp, bottom = 36.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(MaterialTheme.colorScheme.primary)
+                        .clickable { submitFromPage() }
+                        .padding(horizontal = 26.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        "提交",
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
     }
 

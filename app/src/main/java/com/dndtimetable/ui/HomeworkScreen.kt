@@ -15,6 +15,8 @@ import android.util.Base64
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -44,7 +46,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -92,6 +93,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -118,6 +120,7 @@ private const val DETAIL_BRIDGE_JS = """(function(){
   // ---- 1. 导航桥 ----
   window.processOpenUrl = function(u){ if(u && /^https?:/i.test(u)) location.href = u; };
   window.open = function(u){ if(u && /^https?:/i.test(u)) location.href = u; return null; };
+  window.close = function(){ try { window.DndBridge.exitDetail(); } catch(e){} };
   if (D.ready) { try { D.patch(); } catch(e){} return; }
   D.ready = true;
   D.busy = false;
@@ -279,7 +282,7 @@ private const val DETAIL_BRIDGE_JS = """(function(){
     var rich = D.buildRich(url, meta);
     var nested = JSON.parse(JSON.stringify(rich));
     nested.data = { url: url, imageUrl: url, imagePath: url, path: url, fileUrl: url, name: meta.name || 'image.jpg', size: meta.size || 0, type: meta.mime || 'image/jpeg' };
-    return [
+    var list = [
       { tag: 'hybrid', value: D.makeHybrid(rich, url) },
       { tag: 'json', value: JSON.stringify(rich) },
       { tag: 'object', value: rich },
@@ -293,6 +296,14 @@ private const val DETAIL_BRIDGE_JS = """(function(){
       { tag: 'array', value: [url] },
       { tag: 'array-object', value: [{ url: url, imageUrl: url, path: url, name: meta.name || 'image.jpg', size: meta.size || 0 }] }
     ];
+    // 页面若走浏览器上传（读 File/Blob），给一个真实 File 对象
+    try {
+      if (res && res.base64) {
+        var f = D.makeFile(res.base64, meta);
+        if (f) list.unshift({ tag: 'file', value: f });
+      }
+    } catch(e){}
+    return list;
   };
 
   D.tryNext = function(){
@@ -345,6 +356,7 @@ private const val DETAIL_BRIDGE_JS = """(function(){
     var res = {};
     try { res = JSON.parse(jsonStr || '{}') || {}; } catch(e){}
     var url = res.dataUrl || res.url || '';
+    try { if (!res.base64 && res.dataUrl) { var ci = res.dataUrl.indexOf('base64,'); if (ci > 0) res.base64 = res.dataUrl.slice(ci + 7); } } catch(e){}
     D.curReq = D.lastReq;
     D.lastReq = null;
     if (!url) { log('取消选图'); return; }
@@ -353,6 +365,53 @@ private const val DETAIL_BRIDGE_JS = """(function(){
     D.attemptIndex = 0;
     D.attempts = D.orderAttempts(D.buildAttempts(url, res));
     D.tryNext();
+  };
+
+  D.makeFile = function(b64, meta){
+    try {
+      var bin = atob(String(b64 || ''));
+      var len = bin.length;
+      if (!len) return null;
+      var arr = new Uint8Array(len);
+      for (var i = 0; i < len; i++) arr[i] = bin.charCodeAt(i);
+      return new File([arr], (meta && meta.name) || 'file', { type: (meta && (meta.mime || meta.type)) || 'application/octet-stream' });
+    } catch(e){ return null; }
+  };
+
+  // 给排查用：把可能跟保存/提交/退出/上传相关的全局函数名列出来
+  D.dumpFns = function(){
+    try {
+      var hits = [];
+      for (var k in window) {
+        try { if (typeof window[k] === 'function' && /save|submit|exit|back|upload|img|photo|file|answer|draft|recorder|voice/i.test(k)) hits.push(k); } catch(e){}
+      }
+      if (hits.length) log('页面函数 ' + hits.slice(0, 24).join(','));
+      if (hits.length > 24) log('页面函数(续) ' + hits.slice(24, 48).join(','));
+    } catch(e){}
+  };
+
+  // 退出前尝试保存（页面自己的保存按钮/函数），随后通知原生退出
+  D.saveAndExit = function(){
+    log('保存并退出：开始');
+    var saved = '';
+    try {
+      var names = [];
+      for (var k in window) {
+        try { if (typeof window[k] === 'function' && /^(save|saveWork|saveAnswer|saveDraft|saveData|baocun)/i.test(k)) names.push(k); } catch(e){}
+      }
+      for (var i = 0; i < names.length && !saved; i++) {
+        try { window[names[i]](); saved = names[i]; log('调用保存函数 ' + names[i]); } catch(e){ log('保存函数失败 ' + names[i]); }
+      }
+      if (!saved) {
+        var els = document.querySelectorAll('button,input[type=button],input[type=submit],a,span,div');
+        for (var j = 0; j < els.length; j++) {
+          var t = String(els[j].textContent || els[j].value || '').trim();
+          if (t === '保存' || t === '保存作业' || t === '暂存' || t === '保存并退出') { els[j].click(); saved = 'click:' + t; log('点击保存按钮 ' + t); break; }
+        }
+      }
+    } catch(e){}
+    log('保存动作 ' + (saved ? ('已触发(' + saved + ')') : '未找到，直接退出'));
+    setTimeout(function(){ try { window.DndBridge.exitDetail(); } catch(e){} }, 700);
   };
 
   D.onNative = function(name, info){
@@ -396,6 +455,22 @@ private const val DETAIL_BRIDGE_JS = """(function(){
             if (key && !D.seen[key]) { D.seen[key] = 1; log('页面通知 ' + key); }
           } catch(e){}
           try { if (isImage(name) || isFile(name)) { D.requestPick(name, isFile(name) && !isImage(name)); return; } } catch(e){}
+          try { if (/CHOOSE_VIDEO|TAKE_VIDEO|PICK_VIDEO|VIDEO_CAPTURE/i.test(String(name || ''))) { D.requestPick(name, true); return; } } catch(e){}
+          try { if (/VOICE_RECORD|SPEECH_RECOGNIZER|START_RECORD|AUDIO_RECORD/i.test(String(name || ''))) { toast('暂不支持录音，请改用「文件」上传'); return; } } catch(e){}
+          try {
+            if (/DISPLAY_MESSAGE|SHOW_MESSAGE|CLIENT_TOAST/i.test(String(name || ''))) {
+              var dm = info && (info.message || info.msg || info.text || info.content);
+              toast(dm ? String(dm) : '页面提示');
+              return;
+            }
+          } catch(e){}
+          try {
+            if (/EXIT_LEVEL|CLOSE_VIEW|EXIT_APP|BACK_HOME|CLIENT_FINISH|CLIENT_EXIT|CLOSE_WEBVIEW/i.test(String(name || ''))) {
+              log('页面请求退出 ' + String(name || ''));
+              try { window.DndBridge.exitDetail(); } catch(e){}
+              return;
+            }
+          } catch(e){}
           try {
             if (/OPEN_URL|OPENURL/i.test(String(name || ''))) {
               var ou = info && (info.url || info.webUrl);
@@ -457,6 +532,11 @@ private const val DETAIL_BRIDGE_JS = """(function(){
           p.clientSelectRes = function(option, cb){ noteCb('clientSelectRes', cb); if (typeof cb === 'function') D.imageCb = cb; D.requestPick('CLIENT_SELECT_RES', false); };
           p.clientSelectRes.__dnd = true;
         }
+        if (typeof p.clientMessageDisplay === 'function' && !p.clientMessageDisplay.__dnd) {
+          p.clientMessageDisplay = function(message){ try { toast(String(message || '').slice(0, 60)); } catch(e){} };
+          p.clientMessageDisplay.__dnd = true;
+          log('已接管 AppUtils.clientMessageDisplay');
+        }
         if (typeof p.openUrl === 'function' && !p.openUrl.__dnd) {
           p.openUrl = function(option){ try { var u = option && (option.webUrl || option.url); if (u && /^https?:/i.test(u)) location.href = u; } catch(e5){} };
           p.openUrl.__dnd = true;
@@ -464,6 +544,22 @@ private const val DETAIL_BRIDGE_JS = """(function(){
       }
     } catch(e){}
   };
+
+  // 键盘弹出时（作答页输入框常在底部）：focus 后把输入框滚到可视区，避免被键盘挡住。
+  // 不依赖 WebView 逐帧 resize（软件层渲染会卡），只在键盘动画结束后滚一次。
+  try {
+    document.addEventListener('focusin', function(ev){
+      setTimeout(function(){
+        try {
+          var vv = window.visualViewport;
+          if (!vv || typeof vv.height !== 'number') return;
+          if (vv.height >= window.innerHeight - 60) return;
+          var el = ev.target;
+          if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        } catch(e){}
+      }, 380);
+    }, true);
+  } catch(e){}
 
   // 兜底：相机图标没走桥（或桥名不匹配）时，按 class/alt/src 关键词捕捉点击
   try {
@@ -481,6 +577,10 @@ private const val DETAIL_BRIDGE_JS = """(function(){
         sig += ' ' + (sigNode.id || '') + ' ' + (cn || '') + ' ' + (sigNode.src || '');
         if (sigNode.getAttribute) sig += ' ' + (sigNode.getAttribute('alt') || '') + ' ' + (sigNode.getAttribute('title') || '') + ' ' + (sigNode.getAttribute('onclick') || '');
       }
+      try {
+        var stxt = String((ev.target && (ev.target.textContent || ev.target.value)) || '').trim().slice(0, 12);
+        if (/提交|交卷/.test(stxt)) log('点击提交 ' + stxt + ' ' + String((ev.target && ev.target.outerHTML) || '').slice(0, 160));
+      } catch(e){}
       if (!/camera|photo|paizhao|chooseimg|addimg|upload|add-img|img-add|拍照|上传/i.test(sig)) return;
       var beforeReq = D.lastReq;
       setTimeout(function(){
@@ -492,6 +592,8 @@ private const val DETAIL_BRIDGE_JS = """(function(){
   } catch(e){}
 
   D.patch();
+  setTimeout(function(){ try { D.dumpFns(); } catch(e){} }, 1500);
+  setTimeout(function(){ try { D.dumpFns(); } catch(e){} }, 4500);
   var tries = 0;
   var timer = setInterval(function(){ D.patch(); if (++tries > 20) clearInterval(timer); }, 500);
 })()"""
@@ -555,53 +657,42 @@ private const val EXTRACT_JS = """(function(){
 
 // ---------------- 详情页选图/附件：系统选择器 + 回传 ----------------
 
-/**
- * 统一的系统选择器：`ACTION_GET_CONTENT` 负责相册，拍照和「文件」（文件管理里选已保存的扫描件）
- * 作为额外入口塞进同一个选择器。返回（选择器 Intent, 拍照临时文件）；拍照临时文件只有用户
- * 真的拍照后才会写入内容。
- */
-private fun buildPickChooser(
-    context: android.content.Context,
-    mime: String,
-    multiple: Boolean,
-    withCamera: Boolean
-): Pair<Intent, File?> {
-    val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
-        addCategory(Intent.CATEGORY_OPENABLE)
-        type = mime
-        if (multiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+// ---------------- 详情页选图/附件：App 自己的「选择来源」+ 回传 ----------------
+
+/** 选文件请求来自哪里：页面真实的 <input type=file>，还是学习通 App 原生桥。 */
+private enum class PickTarget { WEB_INPUT, BRIDGE }
+
+/** 「选择来源」弹窗的请求参数。 */
+private data class PickPrompt(
+    val target: PickTarget,
+    val kind: String,       // image / file
+    val mime: String,
+    val multiple: Boolean
+)
+
+/** 拍照 Intent + 输出临时文件（FileProvider 指向 cache/share/）。 */
+private fun buildCameraCapture(context: android.content.Context): Pair<Intent, File>? = runCatching {
+    val dir = File(context.cacheDir, "share").apply { mkdirs() }
+    val f = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+    val cam = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+        putExtra(MediaStore.EXTRA_OUTPUT, uri)
+        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    val chooser = Intent.createChooser(pick, if (withCamera) "选择图片来源" else "选择文件")
-    val initial = mutableListOf<Intent>()
-    // Android 13+ 会把 image/* 的 GET_CONTENT 接管成系统相册选择器（只有拍照/照片和视频，没有文件入口），
-    // 这里额外塞一个 ACTION_OPEN_DOCUMENT 的「文件」入口，方便选已经保存好的扫描件/图片。
-    // 其它类型（*/*、pdf 等）GET_CONTENT 本来就有文件入口，不重复加。
-    if (mime != "*/*") {
-        runCatching {
-            initial += Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = mime
-            }
-        }
-    }
-    var capture: File? = null
-    if (withCamera) {
-        runCatching {
-            val dir = File(context.cacheDir, "share").apply { mkdirs() }
-            val f = File(dir, "capture_${System.currentTimeMillis()}.jpg")
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
-            val cam = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
-                putExtra(MediaStore.EXTRA_OUTPUT, uri)
-                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            initial += cam
-            capture = f
-        }
-    }
-    if (initial.isNotEmpty()) {
-        chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, initial.toTypedArray())
-    }
-    return chooser to capture
+    cam to f
+}.getOrNull()
+
+/** 相册（图片）选择 Intent。 */
+private fun buildAlbumIntent(multiple: Boolean): Intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+    addCategory(Intent.CATEGORY_OPENABLE)
+    type = "image/*"
+    if (multiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+}
+
+/** 文件选择 Intent：任何文件（docx/pdf/java/c/图片/视频/音频都能选到）。 */
+private fun buildFileIntent(): Intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+    addCategory(Intent.CATEGORY_OPENABLE)
+    type = "*/*"
 }
 
 /** `<input type=file accept>` → 选择器 MIME（学习通页面常用 image 通配类型，偶尔是 `.jpg,.png` 这类扩展名）。 */
@@ -720,6 +811,9 @@ private fun encodePickedFile(context: android.content.Context, uri: Uri, kind: S
     }
 }
 
+/** 页面 JS confirm 的待处理对话框（必须且只能回调一次 confirm/cancel）。 */
+private class JsConfirmState(val message: String, val result: JsResult)
+
 /** WebView 当前 URL 的线程安全快照（JS 接口在子线程回调，不能直接读 WebView）。 */
 private class UrlHolder {
     @Volatile
@@ -731,7 +825,8 @@ private class DndJsBridge(
     private val currentUrl: () -> String,
     private val onPick: (String) -> Unit,
     private val onLog: (String) -> Unit,
-    private val onToast: (String) -> Unit
+    private val onToast: (String) -> Unit,
+    private val onExit: () -> Unit
 ) {
     private fun trusted(): Boolean = currentUrl().contains("chaoxing.com")
 
@@ -751,6 +846,13 @@ private class DndJsBridge(
     fun toast(msg: String?) {
         if (!trusted()) return
         onToast(msg.orEmpty())
+    }
+
+    /** 页面要求退出（保存并退出 / 提交成功后关闭作答页）。 */
+    @JavascriptInterface
+    fun exitDetail() {
+        if (!trusted()) return
+        onExit()
     }
 }
 
@@ -799,12 +901,17 @@ fun HomeworkScreen(
         android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
     }
 
-    // 网页里的「拍照/图片/附件」入口：给「选择文件 + 拍照」双入口
+    // 网页里的「拍照/图片/附件」入口：统一弹 App 自己的「选择来源」弹窗（拍照/相册/文件）
     var fileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var pendingCaptureFile by remember { mutableStateOf<File?>(null) }
-    // 作答页相机按钮走学习通 App 原生桥：拦截后由 App 拉起自己的系统选择器，选完再回传页面
+    // 作答页相机按钮/加号走学习通 App 原生桥：拦截后弹「选择来源」，选完再回传页面
     var bridgePickKind by remember { mutableStateOf<String?>(null) }
     var pendingBridgeCapture by remember { mutableStateOf<File?>(null) }
+    var pickPrompt by remember { mutableStateOf<PickPrompt?>(null) }
+    // 作答中返回：先问「保存并退出 / 不保存 / 取消」（学习通 App 的行为）
+    var exitPrompt by remember { mutableStateOf(false) }
+    // 页面 JS confirm（提交确认/退出确认等）转成 App 原生对话框
+    var jsDialog by remember { mutableStateOf<JsConfirmState?>(null) }
     val urlHolder = remember { UrlHolder() }
     val fileChooserLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -889,24 +996,75 @@ fun HomeworkScreen(
         deliverBridgePick(uri, kind, capture)
     }
 
-    fun startBridgePick(kind: String) {
-        if (bridgePickKind != null) return
-        val mime = if (kind == "file") "*/*" else "image/*"
-        AppLog.a("作业 选图入口 kind=$kind")
-        try {
-            val (chooser, capture) = buildPickChooser(context, mime, multiple = false, withCamera = kind != "file")
-            pendingBridgeCapture = capture
-            bridgePickKind = kind
-            bridgePickLauncher.launch(chooser)
-        } catch (e: Throwable) {
-            pendingBridgeCapture = null
+    /** 取消未完成的选择（恢复页面/WebView 的回调状态）。 */
+    fun cancelPick(prompt: PickPrompt?) {
+        pickPrompt = null
+        if (prompt == null) return
+        if (prompt.target == PickTarget.WEB_INPUT) {
+            pendingCaptureFile?.let { runCatching { it.delete() } }
+            pendingCaptureFile = null
+            fileChooserCallback?.onReceiveValue(null)
+            fileChooserCallback = null
+        } else {
             bridgePickKind = null
-            AppLog.w("dndtimetable", "作业 选图启动失败 ${e.javaClass.simpleName}")
-            toast("无法打开选择器")
+            pendingBridgeCapture?.let { runCatching { it.delete() } }
+            pendingBridgeCapture = null
             runCatching {
                 webRef?.evaluateJavascript("window.__dndBridge && window.__dndBridge.onPick('{}')", null)
             }
         }
+    }
+
+    /** 把选择器结果交给对应的接收方（页面 file input / 学习通桥）。 */
+    fun launchToTarget(target: PickTarget, intent: Intent): Boolean {
+        val ok = runCatching {
+            when (target) {
+                PickTarget.WEB_INPUT -> fileChooserLauncher.launch(intent)
+                PickTarget.BRIDGE -> bridgePickLauncher.launch(intent)
+            }
+        }.isSuccess
+        if (!ok) {
+            AppLog.w("dndtimetable", "作业 选择器启动失败")
+            toast("无法打开选择器")
+        }
+        return ok
+    }
+
+    /** 「选择来源」弹窗里的某一项：拍照 / 相册 / 文件。 */
+    fun launchPickSource(source: String) {
+        val p = pickPrompt ?: return
+        pickPrompt = null
+        when (source) {
+            "camera" -> {
+                val cam = buildCameraCapture(context)
+                if (cam == null) {
+                    toast("无法打开相机")
+                    cancelPick(p)
+                    return
+                }
+                val (intent, f) = cam
+                when (p.target) {
+                    PickTarget.WEB_INPUT -> pendingCaptureFile = f
+                    PickTarget.BRIDGE -> pendingBridgeCapture = f
+                }
+                if (!launchToTarget(p.target, intent)) cancelPick(p)
+            }
+            "album" -> if (!launchToTarget(p.target, buildAlbumIntent(p.multiple))) cancelPick(p)
+            else -> if (!launchToTarget(p.target, buildFileIntent())) cancelPick(p)
+        }
+    }
+
+    /** 学习通作答页的相机/加号按钮触发的选文件请求：先弹「选择来源」。 */
+    fun startBridgePick(kind: String) {
+        pickPrompt?.let { cancelPick(it) }
+        AppLog.a("作业 选图入口 kind=$kind")
+        bridgePickKind = kind
+        pickPrompt = PickPrompt(
+            target = PickTarget.BRIDGE,
+            kind = kind,
+            mime = if (kind == "file") "*/*" else "image/*",
+            multiple = false
+        )
     }
     LaunchedEffect(detailMode) { onDetailOpenChange(detailMode) }
     androidx.compose.runtime.DisposableEffect(Unit) {
@@ -1014,6 +1172,8 @@ fun HomeworkScreen(
         detailMode = false
         detailLoading = false
         detailUrl = ""
+        jsDialog?.result?.let { runCatching { it.cancel() } }
+        jsDialog = null
         AppLog.a("作业 退出详情")
         if (reloadList) {
             loading = true
@@ -1023,19 +1183,51 @@ fun HomeworkScreen(
         }
     }
 
-    /**
-     * 详情内返回：直接退出到原生列表（不再 goBack）。
-     * 学习通详情是多级网页（信息页 → 作答页），逐级 goBack 会先渲染网页里的信息页/列表页，
-     * 用户看到的就是「退出时闪一下学习通页面」。顶栏返回 = 离开详情，所以这里直接切原生列表，
-     * 列表在隐藏的 WebView 里后台刷新（拿最新提交状态）。
-     */
-    fun detailBack() {
+    /** 作答中返回：先问「保存并退出 / 不保存 / 取消」（对齐学习通 App 的退出确认）。 */
+    fun requestExit() {
         if (!detailMode) return
+        val u = webRef?.url.orEmpty()
+        if (u.contains("doHomeWork")) {
+            exitPrompt = true
+        } else {
+            webRef?.stopLoading()
+            exitDetail(true)
+        }
+    }
+
+    /** 保存并退出：让页面先执行自己的保存（保存按钮/保存函数），随后退出到列表。 */
+    fun saveAndExit() {
+        exitPrompt = false
+        if (!detailMode) return
+        AppLog.a("作业 保存并退出")
+        runCatching {
+            webRef?.evaluateJavascript("window.__dndBridge && window.__dndBridge.saveAndExit()", null)
+        }
+        // 页面 JS 保存后会调 exitDetail；这里再兜底一次，避免页面没有保存入口时卡住
+        scope.launch {
+            delay(1600)
+            if (detailMode) exitDetail(true)
+        }
+    }
+
+    fun discardAndExit() {
+        exitPrompt = false
+        AppLog.a("作业 不保存退出")
         webRef?.stopLoading()
         exitDetail(true)
     }
 
-    BackHandler(enabled = detailMode) { detailBack() }
+    /**
+     * 详情内返回：默认退出到原生列表（不再 goBack）。
+     * 作答页会先弹「保存并退出 / 不保存 / 取消」；信息页直接退出。
+     * 列表在隐藏的 WebView 里后台刷新（拿最新提交状态），所以不会闪学习通页面。
+     */
+    fun detailBack() {
+        if (!detailMode) return
+        requestExit()
+    }
+
+    BackHandler(enabled = detailMode && !exitPrompt) { detailBack() }
 
     fun toggleGroup(name: String) {
         expanded = if (name in expanded) expanded - name else expanded + name
@@ -1067,27 +1259,29 @@ fun HomeworkScreen(
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-        // 学习通作答页的相机按钮走 App 原生 JS Bridge：把「选图/附件」请求接到 App 自己的系统选择器
+        // 学习通作答页的相机/加号走 App 原生 JS Bridge：把「选图/附件」请求接到 App 自己的「选择来源」
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         addJavascriptInterface(
             DndJsBridge(
                 currentUrl = { urlHolder.value },
                 onPick = { kind -> mainHandler.post { startBridgePick(kind) } },
-                onLog = { msg -> AppLog.a("作业桥 ${msg.take(200)}") },
-                onToast = { msg -> mainHandler.post { toast(msg.take(80)) } }
+                onLog = { msg -> AppLog.a("作业桥 ${msg.take(400)}") },
+                onToast = { msg -> mainHandler.post { toast(msg.take(80)) } },
+                onExit = { mainHandler.post { if (detailMode) exitDetail(true) } }
             ),
             "DndBridge"
         )
         webChromeClient = object : WebChromeClient() {
             /**
-             * 页面里真正的 `<input type=file>`（附件/图片）走这里：给「选择文件 + 拍照」双入口，
-             * 不再像 WebView 默认那样只弹相机。accept 类型与多选跟随页面声明。
+             * 页面里真正的 `<input type=file>`（附件/图片）走这里：弹 App 自己的「选择来源」
+             * （拍照 / 相册 / 文件），accept 与多选跟随页面声明。
              */
             override fun onShowFileChooser(
                 webView: WebView,
                 callback: ValueCallback<Array<Uri>>,
                 fileChooserParams: FileChooserParams?
             ): Boolean {
+                pickPrompt?.let { cancelPick(it) }
                 fileChooserCallback?.onReceiveValue(null)
                 fileChooserCallback = callback
                 // 告诉页面「系统选择器已经弹了」，避免注入脚本的兜底再弹一次
@@ -1099,35 +1293,39 @@ fun HomeworkScreen(
                 val params = fileChooserParams
                 val mime = normalizeAcceptMime(params?.acceptTypes)
                 val multiple = params?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
-                val withCamera = params?.isCaptureEnabled == true || mime.startsWith("image/")
                 AppLog.a("作业 fileChooser mime=$mime capture=${params?.isCaptureEnabled == true} multiple=$multiple")
                 pendingCaptureFile = null
-                return try {
-                    val (chooser, capture) = buildPickChooser(context, mime, multiple, withCamera)
-                    pendingCaptureFile = capture
-                    fileChooserLauncher.launch(chooser)
-                    true
-                } catch (e: Throwable) {
-                    AppLog.w("dndtimetable", "作业 fileChooser 失败 ${e.javaClass.simpleName}")
-                    // 兜底：交回 WebView 自带的 Intent（多数 ROM 仍能弹出系统选择器）
-                    val fallback = runCatching { params?.createIntent() }.getOrNull()
-                    if (fallback != null) {
-                        try {
-                            fileChooserLauncher.launch(fallback)
-                            true
-                        } catch (t: Throwable) {
-                            pendingCaptureFile = null
-                            fileChooserCallback = null
-                            runCatching { callback.onReceiveValue(null) }
-                            false
-                        }
-                    } else {
-                        pendingCaptureFile = null
-                        fileChooserCallback = null
-                        runCatching { callback.onReceiveValue(null) }
-                        false
-                    }
-                }
+                pickPrompt = PickPrompt(
+                    target = PickTarget.WEB_INPUT,
+                    kind = if (mime.startsWith("image/")) "image" else "file",
+                    mime = mime,
+                    multiple = multiple
+                )
+                return true
+            }
+
+            /** 页面 alert（提交成功/失败等提示）转成 App Toast。 */
+            override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                if (!message.isNullOrBlank()) toast(message.take(200))
+                runCatching { result?.confirm() }
+                return true
+            }
+
+            /** 页面 confirm（如「确认提交作业？」）转成 App 原生对话框。 */
+            override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                if (message.isNullOrBlank() || result == null) return false
+                jsDialog?.result?.let { runCatching { it.cancel() } }
+                jsDialog = JsConfirmState(message, result)
+                return true
+            }
+
+            /** 页面 prompt：不支持输入，提示后取消，避免页面卡住。 */
+            override fun onJsPrompt(
+                view: WebView?, url: String?, message: String?, defaultValue: String?, result: JsPromptResult?
+            ): Boolean {
+                if (!message.isNullOrBlank()) toast(message.take(120))
+                runCatching { result?.cancel() }
+                return true
             }
 
             /** 详情页标题跟随后者（列表页标题会覆盖成「作业」，不采用）。 */
@@ -1223,6 +1421,8 @@ fun HomeworkScreen(
                 pendingCaptureFile = null
                 pendingBridgeCapture = null
                 bridgePickKind = null
+                jsDialog?.result?.let { runCatching { it.cancel() } }
+                jsDialog = null
                 view.destroy()
                 webRef = null
                 return true
@@ -1297,7 +1497,10 @@ fun HomeworkScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().imePadding()) {
+    // 注意：这里不用 imePadding（详情 WebView 是软件层渲染，逐帧改布局会拖慢输入法动画）。
+    // 键盘弹出时由注入脚本在 focus 后把输入框滚到可视区（见 DETAIL_BRIDGE_JS 的 focusin 处理），
+    // WebView 本身不做逐帧重排，键盘动画更跟手。
+    Column(Modifier.fillMaxSize()) {
         if (detailMode) {
             detailHeader()
             if (detailLoading) {
@@ -1338,6 +1541,9 @@ fun HomeworkScreen(
                     pendingBridgeCapture?.let { runCatching { it.delete() } }
                     pendingBridgeCapture = null
                     bridgePickKind = null
+                    pickPrompt = null
+                    jsDialog?.result?.let { runCatching { it.cancel() } }
+                    jsDialog = null
                     CookieManager.getInstance().flush()
                     wv.destroy()
                 },
@@ -1348,6 +1554,67 @@ fun HomeworkScreen(
                 }
             )
         }
+    }
+
+    // 「选择来源」：拍照 / 相册 / 文件（文件可选 docx、java、c、视频、音频等任意文件）
+    val prompt = pickPrompt
+    if (prompt != null) {
+        AlertDialog(
+            onDismissRequest = { cancelPick(prompt) },
+            title = { Text(if (prompt.kind == "file") "选择文件" else "选择图片") },
+            text = {
+                Column {
+                    TextButton({ launchPickSource("camera") }, Modifier.fillMaxWidth()) { Text("拍照") }
+                    TextButton({ launchPickSource("album") }, Modifier.fillMaxWidth()) { Text("从相册选择") }
+                    TextButton({ launchPickSource("file") }, Modifier.fillMaxWidth()) { Text("选择文件（任意格式）") }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton({ cancelPick(prompt) }) { Text("取消") } }
+        )
+    }
+
+    // 作答中返回：保存并退出 / 不保存 / 取消（对齐学习通 App）
+    if (exitPrompt) {
+        AlertDialog(
+            onDismissRequest = { exitPrompt = false },
+            title = { Text("是否退出答题？") },
+            text = null,
+            confirmButton = {
+                Column {
+                    TextButton({ saveAndExit() }, Modifier.fillMaxWidth()) { Text("保存并退出") }
+                    TextButton({ discardAndExit() }, Modifier.fillMaxWidth()) {
+                        Text("不保存", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            dismissButton = { TextButton({ exitPrompt = false }) { Text("取消") } }
+        )
+    }
+
+    // 页面 confirm（提交确认/退出确认等）转成 App 原生对话框
+    val jsDlg = jsDialog
+    if (jsDlg != null) {
+        AlertDialog(
+            onDismissRequest = {
+                jsDialog = null
+                runCatching { jsDlg.result.cancel() }
+            },
+            title = { Text("学习通提示") },
+            text = { Text(jsDlg.message) },
+            confirmButton = {
+                TextButton({
+                    jsDialog = null
+                    runCatching { jsDlg.result.confirm() }
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton({
+                    jsDialog = null
+                    runCatching { jsDlg.result.cancel() }
+                }) { Text("取消") }
+            }
+        )
     }
 
     if (showLogoutDialog) {

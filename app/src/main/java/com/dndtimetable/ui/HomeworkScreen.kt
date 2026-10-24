@@ -150,30 +150,36 @@ private const val PC_UA =
  * 左栏登录表单与右栏扫码改为上下排列、输入框/按钮撑满宽度，不更换页面版本。
  */
 private const val PC_LOGIN_CSS = """
-html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!important;}
-body{-webkit-text-size-adjust:100%!important;padding:0!important;}
-.lg-container,.lg-container .main,.default-login-main,.default-login{width:100%!important;max-width:100%!important;min-width:0!important;box-sizing:border-box!important;}
-.lg-container{background-image:none!important;background-color:#f5f6f8!important;padding:0 16px 24px!important;}
-.main,.default-login-main{max-width:420px!important;margin:0 auto!important;padding-top:20px!important;box-shadow:none!important;background:#ffffff!important;border-radius:14px!important;}
-.dz-logo{width:180px!important;height:auto!important;margin:10px auto 14px!important;}
-.dz-logo img{width:100%!important;height:auto!important;}
-.default-login{padding:0 16px!important;}
-.lg-top{font-size:13px!important;line-height:1.6!important;}
-#leftdiv,#rightdiv{float:none!important;width:100%!important;max-width:100%!important;box-sizing:border-box!important;}
-#rightdiv{margin-top:18px!important;padding-top:14px!important;border-top:1px solid #eeeeee!important;}
-#loginInput,.lg-item,.btns-box,.clearaft{width:100%!important;box-sizing:border-box!important;}
-.lg-item input,#phone,#pwd,#validate{width:100%!important;box-sizing:border-box!important;height:44px!important;font-size:16px!important;}
-#phone,#pwd{padding-left:12px!important;border:1px solid #dddddd!important;border-radius:8px!important;background:#ffffff!important;}
-.btns-box{margin-top:14px!important;}
-#loginBtn{width:100%!important;height:44px!important;font-size:17px!important;border-radius:8px!important;}
-input#validate{max-width:100%!important;}
-#quickCode{max-width:100%!important;height:auto!important;}
-.ecode-box,.ewmDisable{width:100%!important;max-width:200px!important;margin:0 auto!important;}
+html,body{width:100%!important;max-width:100%!important;height:auto!important;min-height:100%!important;overflow-x:hidden!important;overflow-y:auto!important;background:#F2F4F7!important;}
+body{padding:0!important;margin:0!important;}
+/* 关键：电脑版把卡片绝对定位并垂直居中（top:50%; transform），手机宽度下会裁掉上半部分 → 改回正常文档流 */
+.lg-container{position:static!important;height:auto!important;min-height:100%!important;overflow:visible!important;background:#F2F4F7!important;border:0!important;padding:0 12px 24px!important;box-sizing:border-box!important;}
+.lg-container .main,.main,.default-login-main{position:static!important;top:auto!important;left:auto!important;transform:none!important;margin:10px auto!important;padding:0!important;width:100%!important;max-width:420px!important;min-width:0!important;background:#ffffff!important;box-shadow:none!important;border-radius:14px!important;box-sizing:border-box!important;}
+.dz-logo{display:none!important;}
+.lg-top{display:none!important;}
+.default-login{position:static!important;display:block!important;width:100%!important;max-width:100%!important;height:auto!important;min-height:0!important;overflow:visible!important;padding:8px 0 0!important;background:#ffffff!important;box-shadow:none!important;border-radius:14px!important;box-sizing:border-box!important;}
+.default-login .left,#leftdiv{float:none!important;position:static!important;width:100%!important;max-width:100%!important;height:auto!important;padding:10px 16px 8px!important;box-sizing:border-box!important;}
+.default-login .right,#rightdiv{position:static!important;float:none!important;top:auto!important;right:auto!important;bottom:auto!important;width:100%!important;max-width:100%!important;height:auto!important;padding:10px 16px 18px!important;border-left:0!important;border-top:1px dashed #F0F0F0!important;box-sizing:border-box!important;text-align:center!important;}
+.default-login .right .ecode-box{width:auto!important;max-width:200px!important;margin:0 auto 10px!important;padding:12px!important;}
+.default-login .right .ecode-box img{width:160px!important;height:160px!important;}
+.default-login .right .tip{margin-bottom:8px!important;}
+.lg-title{font-size:20px!important;margin:6px 0 18px!important;text-align:left!important;}
+#loginTip{font-size:13px!important;line-height:1.5!important;}
+.lg-container .lg-item{width:100%!important;line-height:normal!important;position:relative!important;margin:0 0 14px!important;}
+.lg-container .lg-item input{width:100%!important;height:46px!important;box-sizing:border-box!important;border-radius:23px!important;font-size:16px!important;padding:0 24px 0 48px!important;}
+.item-tel{width:100%!important;margin:0 0 14px!important;position:relative!important;}
+.item-tel .tel-area{display:none!important;}
+.item-tel .ipt-focus,#phone{width:100%!important;box-sizing:border-box!important;height:46px!important;border-radius:23px!important;font-size:16px!important;padding:0 24px 0 48px!important;}
+.btns-box{width:100%!important;margin-top:4px!important;position:relative!important;}
+.lg-container .btn-big-blue,#loginBtn{width:100%!important;height:46px!important;line-height:46px!important;margin-top:14px!important;font-size:17px!important;border-radius:23px!important;background:linear-gradient(90deg,#5B8DFF,#4A6BFF)!important;background-size:cover!important;box-shadow:none!important;}
+.clearaft{width:100%!important;}
+.auto-lg-next,.lg-opr-right{font-size:13px!important;}
+.tips,.tipsCon{font-size:12px!important;line-height:1.7!important;text-align:center!important;}
+input,textarea,select{font-size:16px!important;}
 img{max-width:100%!important;height:auto!important;}
-.tips,.tipsCon{font-size:12px!important;line-height:1.6!important;}
 """
 
-/** 登录页注入：写手机 viewport + 上方布局样式（幂等）。 */
+/** 登录页注入：写手机 viewport + 上方布局样式（幂等），并把页面滚回顶部。 */
 private const val LOGIN_ADAPT_HEAD = """(function(){try{
 var m=document.querySelector('meta[name="viewport"]');
 if(!m){m=document.createElement('meta');m.setAttribute('name','viewport');(document.head||document.documentElement).appendChild(m);}
@@ -183,7 +189,8 @@ var s=document.createElement('style');s.id='dnd-login-mobile';s.textContent="""
 
 private const val LOGIN_ADAPT_TAIL =
     """;(document.head||document.documentElement).appendChild(s);}
-window.scrollTo(0,0);
+try{document.querySelectorAll('.lg-top').forEach(function(e){e.style.display='none';});}catch(e){}
+var n=0;(function fix(){try{window.scrollTo(0,0);document.documentElement.scrollTop=0;if(document.body)document.body.scrollTop=0;}catch(e){}if(++n<12)setTimeout(fix,100);})();
 }catch(e){}})()"""
 
 /** 从 URL query 里取参数（只用于 cpi/enc 等参数，不写日志）。 */
@@ -635,7 +642,13 @@ private suspend fun fetchCourseWorks(course: PcCourse): List<PcWork> {
             val r = pcHttpGet(path + "?" + q, referer = shell?.finalUrl ?: entry?.finalUrl, xhr = true) ?: continue
             val hasWork = r.body.contains("work/task")
             AppLog.a("作业PC 作业列表 ${urlBrief(path)} [$label] -> ${r.code} len=${r.body.length} hasWork=$hasWork")
-            if (r.code in 200..299 && hasWork) return PcHomeworkParser.parseWorkList(r.body)
+            if (r.code in 200..299) {
+                if (hasWork) return PcHomeworkParser.parseWorkList(r.body)
+                // 200 且是正常空列表/无作业页：说明这门课确实没有作业，不必再试其它 enc 组合
+                if (!PcHomeworkParser.isLoginPage(r.body) &&
+                    (r.body.contains("暂无") || r.body.contains("没有作业") || r.body.contains("<ul"))
+                ) return emptyList()
+            }
         }
     }
     return emptyList()

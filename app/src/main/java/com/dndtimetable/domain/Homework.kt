@@ -10,11 +10,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 学习通「我的作业」列表项（只读）：数据来自内嵌 WebView 打开的
- * `https://mooc1-api.chaoxing.com/work/stu-work` 页面 DOM，仅取 4 个字段 + 去重键。
+ * 学习通作业列表项（只读）：数据来自学习通**电脑版页面**（课程列表 → 课程主页 → 作业列表片段），
+ * 作业详情 URL 由电脑版作业列表行直接给出（服务端生成，含有效 `enc`），App 不自己拼参数。
  *
  * 语义说明：
- * - [status] 原样保留（「未交」「未提交」「待批阅」「已完成」等），判定用 [finished]；
+ * - [status] 原样保留（「未交」「未完成」「待批阅」「已完成」等），判定用 [finished]；
  * - [leftTime] 是页面上的剩余时间文案（「剩余 3 天 2 小时」「已过期」「2026-10-25 23:59」），
  *   仅用于分组/排序，解析失败不影响展示。
  */
@@ -318,4 +318,139 @@ object HomeworkList {
             out to root.optLong("fetchedAt", 0L)
         }.getOrNull()
     }
+}
+
+// ---------------- 学习通电脑版（PC）页面解析（纯 Kotlin，可 JVM 单测） ----------------
+
+/** 电脑版课程列表解析结果。 */
+data class PcCourse(val courseId: String, val classId: String, val name: String)
+
+/** 电脑版作业列表行（[raw] 即该作业的电脑版详情页 URL，由服务端生成）。 */
+data class PcWork(
+    val title: String,
+    val status: String,
+    val leftTime: String,
+    val raw: String,
+    val rowText: String
+)
+
+/**
+ * 学习通电脑版页面的 HTML 解析：
+ * 1. [parseCourseList]：`mooc2-ans/visit/courses/list` 课程列表 → 课程/班级 id + 课程名；
+ * 2. [parseHiddenInputs]：课程主页（`visit/stucoursemiddle`）里的隐藏字段 → `cpi` / `workEnc`；
+ * 3. [parseWorkList]：作业列表片段（`mooc2/work/list` 返回的 `<ul><li data=…>`）→ 作业 + 详情 URL；
+ * 4. [isLoginPage]：判断响应是否登录页（会话失效）。
+ */
+object PcHomeworkParser {
+
+    private fun attr(tag: String, name: String): String? {
+        val n = Regex.escape(name)
+        Regex("""\b$n\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE).find(tag)?.let { return it.groupValues[1] }
+        Regex("""\b$n\s*=\s*'([^']*)'""", RegexOption.IGNORE_CASE).find(tag)?.let { return it.groupValues[1] }
+        Regex("""\b$n\s*=\s*([^\s>]+)""", RegexOption.IGNORE_CASE).find(tag)?.let { return it.groupValues[1] }
+        return null
+    }
+
+    /** HTML → 纯文本（去脚本/样式/标签、解常用实体、压缩空白）。 */
+    fun htmlToText(html: String): String = html
+        .replace(Regex("""<script[\s\S]*?</script>""", RegexOption.IGNORE_CASE), " ")
+        .replace(Regex("""<style[\s\S]*?</style>""", RegexOption.IGNORE_CASE), " ")
+        .replace(Regex("<[^>]*>"), " ")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+
+    /** 课程列表 HTML → 课程（从 `<a href="…stucoursemiddle?courseid=&clazzid=">` 提取）。 */
+    fun parseCourseList(html: String): List<PcCourse> {
+        val out = ArrayList<PcCourse>()
+        val anchor = Regex(
+            """<a\b([^>]*)>([\s\S]*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        for (m in anchor.findAll(html)) {
+            val attrs = m.groupValues[1]
+            val inner = m.groupValues[2]
+            val url = attr(attrs, "href") ?: attr(attrs, "data-url") ?: continue
+            if (url.isBlank()) continue
+            val courseId = Regex("""courseid=(\d+)""", RegexOption.IGNORE_CASE)
+                .find(url)?.groupValues?.get(1) ?: continue
+            val classId = Regex("""clazzid=(\d+)""", RegexOption.IGNORE_CASE)
+                .find(url)?.groupValues?.get(1) ?: continue
+            var name = attr(attrs, "title")?.takeIf { it.isNotBlank() }
+                ?: attr(attrs, "data-title")?.takeIf { it.isNotBlank() }
+                ?: htmlToText(inner)
+            if (name.isBlank() || name == "课程" || name == "进入课程") {
+                // 卡片外层 div 上的 title（课程名常写在外层卡片）
+                val win = html.substring(
+                    (m.range.first - 300).coerceAtLeast(0),
+                    (m.range.last + 300).coerceAtMost(html.length)
+                )
+                name = Regex("""title="([^"]{2,40})"""")
+                    .findAll(win)
+                    .map { it.groupValues[1].trim() }
+                    .firstOrNull { it.isNotBlank() && it != "课程" && it != "进入课程" }
+                    ?: name
+            }
+            if (name.isBlank()) continue
+            out += PcCourse(courseId, classId, name)
+        }
+        return out.distinctBy { it.courseId + "|" + it.classId }
+    }
+
+    /** 课程主页 HTML → 隐藏字段（`cpi` / `workEnc` / `enc` 等）。 */
+    fun parseHiddenInputs(html: String): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        val inputs = Regex("""<input\b([^>]*)>""", RegexOption.IGNORE_CASE)
+        for (m in inputs.findAll(html)) {
+            val attrs = m.groupValues[1]
+            if (!attr(attrs, "type").equals("hidden", ignoreCase = true)) continue
+            val name = attr(attrs, "name")?.trim().orEmpty()
+            if (name.isBlank()) continue
+            out[name] = attr(attrs, "value").orEmpty()
+        }
+        return out
+    }
+
+    /** 作业列表 HTML 片段 → 作业（`<li data="…work/task?…" aria-label="作业名 ; 状态">`）。 */
+    fun parseWorkList(html: String): List<PcWork> {
+        val out = ArrayList<PcWork>()
+        val lis = Regex(
+            """<li\b([^>]*)>([\s\S]*?)</li>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        for (m in lis.findAll(html)) {
+            val attrs = m.groupValues[1]
+            val inner = m.groupValues[2]
+            val raw = (attr(attrs, "data") ?: attr(attrs, "data-url") ?: attr(attrs, "data-href"))
+                .orEmpty().trim()
+                .replace("&amp;", "&")
+            if (!raw.contains("/work/")) continue
+            val text = htmlToText(inner)
+            val aria = attr(attrs, "aria-label").orEmpty().replace("&nbsp;", " ")
+            val parts = aria.split(';', '；').map { it.trim() }.filter { it.isNotEmpty() }
+            val title = parts.firstOrNull()?.takeIf { it.isNotBlank() } ?: text.take(40).trim()
+            if (title.isBlank()) continue
+            val status = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
+                ?: listOf("待批阅", "未完成", "未交", "已完成").firstOrNull { text.contains(it) }.orEmpty()
+            val leftTime = Regex("""剩余\s*[\d ]+\s*天(?:[\d ]+小时)?(?:[\d ]+分)?""")
+                .find(text)?.value
+                ?: Regex("""剩余\s*[\d ]+小时(?:[\d ]+分)?""")
+                    .find(text)?.value
+                ?: Regex("""\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2})?""")
+                    .find(text)?.value
+                ?: ""
+            out += PcWork(title = title, status = status, leftTime = leftTime, raw = raw, rowText = text)
+        }
+        return out.distinctBy { it.raw }
+    }
+
+    /** 响应体是否学习通登录页（会话失效时课程/作业页面会被跳到登录）。 */
+    fun isLoginPage(html: String): Boolean =
+        html.contains("passport2.chaoxing.com") || html.contains("fanyalogin") ||
+            Regex("""<title>\s*登录""").containsMatchIn(html)
 }

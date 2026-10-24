@@ -46,7 +46,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -82,6 +81,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -194,7 +194,12 @@ private const val DETAIL_BRIDGE_JS = """(function(){
     try {
       var els = document.querySelectorAll('textarea,input');
       for (var i = 0; i < els.length; i++) n += (els[i].value || '').length;
-      n += document.querySelectorAll('img').length * 1000;
+      var imgs = document.querySelectorAll('img');
+      var loaded = 0;
+      for (var i = 0; i < imgs.length; i++) {
+        try { if (imgs[i].complete && imgs[i].naturalWidth > 0) loaded++; } catch(e){}
+      }
+      n += loaded * 1000;
     } catch(e){}
     return n;
   };
@@ -315,9 +320,13 @@ private const val DETAIL_BRIDGE_JS = """(function(){
       for (var b in extra) o[b] = extra[b];
       return o;
     }
-    var filesVariants = [];
+    var imgDirect = { tag: 'img-handler-direct', action: function(){
+      try { window.imgUploadHandler(url); } catch(e){ log('imgUploadHandler 直接调用异常 ' + e); }
+    } };
+    var filesVariants = [imgDirect];
     try {
       filesVariants = [
+        imgDirect,
         { tag: 'files-url', value: { camera: false, files: [url] } },
         { tag: 'files-data', value: { camera: false, files: [withFields({ data: url, url: url, base64: b64 })] } },
         { tag: 'files-b64', value: { camera: false, files: [withFields({ base64: b64, data: b64, content: b64 })] } },
@@ -353,17 +362,24 @@ private const val DETAIL_BRIDGE_JS = """(function(){
   D.tryNext = function(){
     if (!D.attempts || D.attemptIndex >= D.attempts.length) {
       D.attempts = null;
+      try { D.cleanBroken(D.beforeImgs); } catch(e){}
       log('全部回传格式均未生效');
-      toast('已选择图片，页面未响应');
+      toast('已选择文件，但页面未接受该格式');
       return;
     }
     var item = D.attempts[D.attemptIndex++];
-    var hit = D.callPage(item.value);
+    var hit = '';
+    if (item.action) {
+      try { item.action(); hit = 'action'; } catch(e){ log('尝试异常 ' + item.tag); }
+    } else {
+      hit = D.callPage(item.value);
+    }
     log('回传尝试 ' + item.tag + (hit ? (' -> ' + hit) : '（页面无回调）'));
     setTimeout(function(){
       var changed = Math.abs(D.pageSig() - D.attemptBefore) > 8;
       if (changed) {
         D.attempts = null;
+        try { D.cleanBroken(D.beforeImgs); } catch(e){}
         log('页面已更新，生效格式 ' + item.tag);
         toast('已插入图片');
         return;
@@ -381,6 +397,7 @@ private const val DETAIL_BRIDGE_JS = """(function(){
       var filesFirst = /uploadFile|object\.files|\.files\b/i.test(src);
       function score(tag){
         if (filesFirst) {
+          if (tag === 'img-handler-direct') return -1;
           if (tag.indexOf('files') === 0) return 0;
           if (tag === 'camera-files') return 1;
           return 3;
@@ -401,6 +418,30 @@ private const val DETAIL_BRIDGE_JS = """(function(){
     } catch(e){ return list; }
   };
 
+  D.snapImgs = function(){
+    var m = {};
+    try {
+      var imgs = document.querySelectorAll('img');
+      for (var i = 0; i < imgs.length; i++) { try { m[imgs[i].src] = 1; } catch(e){} }
+    } catch(e){}
+    return m;
+  };
+
+  D.cleanBroken = function(before){
+    try {
+      var imgs = document.querySelectorAll('img');
+      for (var i = 0; i < imgs.length; i++) {
+        var im = imgs[i];
+        var src = '';
+        try { src = im.src || ''; } catch(e){}
+        if (before && before[src]) continue;
+        var ok = false;
+        try { ok = im.complete && im.naturalWidth > 0; } catch(e){}
+        if (!ok) { try { im.style.display = 'none'; } catch(e2){} }
+      }
+    } catch(e){}
+  };
+
   D.onPick = function(jsonStr){
     D.busy = false;
     var res = {};
@@ -413,6 +454,7 @@ private const val DETAIL_BRIDGE_JS = """(function(){
     log('选图结果 ' + (res.name || '-') + ' ' + (res.size || 0) + 'B');
     D.dirtyFlag = true;
     D.attemptBefore = D.pageSig();
+    D.beforeImgs = D.snapImgs();
     D.attemptIndex = 0;
     D.attempts = D.orderAttempts(D.buildAttempts(url, res));
     D.tryNext();
@@ -564,12 +606,26 @@ private const val DETAIL_BRIDGE_JS = """(function(){
     try {
       if (typeof window.uploadFile === 'function' && !window.uploadFile.__dndWrapped) {
         var origUpload = window.uploadFile;
+        try { log('函数源码[uploadFile] ' + String(origUpload).replace(/\s+/g, ' ').slice(0, 800)); } catch(e0){}
         window.uploadFile = function(file, suffix, cb){
           try { log('uploadFile 入参 ' + (typeof file) + ' ' + JSON.stringify(file).slice(0, 240)); } catch(e){}
           try { return origUpload.apply(window, arguments); } catch(e){ log('uploadFile 异常 ' + e); throw e; }
         };
         window.uploadFile.__dndWrapped = true;
         log('已包裹 uploadFile');
+      }
+      if (typeof window.imgUploadHandler === 'function' && !window.imgUploadHandler.__dndWrapped) {
+        var origImgH = window.imgUploadHandler;
+        try { log('函数源码[imgUploadHandler] ' + String(origImgH).replace(/\s+/g, ' ').slice(0, 800)); } catch(e1){}
+        window.imgUploadHandler = function(u){
+          try {
+            var desc = (typeof u === 'string') ? u.slice(0, 140) : JSON.stringify(u).slice(0, 240);
+            log('imgUploadHandler 入参 ' + (typeof u) + ' ' + desc);
+          } catch(e2){}
+          return origImgH.apply(window, arguments);
+        };
+        window.imgUploadHandler.__dndWrapped = true;
+        log('已包裹 imgUploadHandler');
       }
     } catch(e){}
     try {
@@ -764,10 +820,10 @@ private fun buildAlbumIntent(multiple: Boolean): Intent = Intent(Intent.ACTION_G
     if (multiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
 }
 
-/** 文件选择 Intent：任何文件（docx/pdf/java/c/图片/视频/音频都能选到）。 */
-private fun buildFileIntent(): Intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+/** 文件选择 Intent：默认任何文件；图片类请求传 image 通配类型，只让选图片。 */
+private fun buildFileIntent(mime: String = "*/*"): Intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
     addCategory(Intent.CATEGORY_OPENABLE)
-    type = "*/*"
+    type = mime
 }
 
 /** `<input type=file accept>` → 选择器 MIME（学习通页面常用 image 通配类型，偶尔是 `.jpg,.png` 这类扩展名）。 */
@@ -946,6 +1002,8 @@ fun HomeworkScreen(
     onDetailOpenChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val imeBottomPx by ImeSettledState.bottomPx
     val scope = rememberCoroutineScope()
     val courses by vm.courses.collectAsState()
     val semester by vm.semester.collectAsState()
@@ -1038,6 +1096,10 @@ fun HomeworkScreen(
                     AppLog.w("dndtimetable", "作业 选图读取失败")
                     toast("读取文件失败")
                     resetJs()
+                } else if (kind == "image" && !payload.optString("mime").startsWith("image/")) {
+                    AppLog.a("作业 选图非图片，已拒绝 mime=${payload.optString("mime")}")
+                    toast("该位置只支持图片文件")
+                    resetJs()
                 } else {
                     AppLog.a("作业 选图回传 ${payload.optInt("size")}B")
                     val js = "window.__dndBridge && window.__dndBridge.onPick(" +
@@ -1125,7 +1187,10 @@ fun HomeworkScreen(
                 if (!launchToTarget(p.target, intent)) cancelPick(p)
             }
             "album" -> if (!launchToTarget(p.target, buildAlbumIntent(p.multiple))) cancelPick(p)
-            else -> if (!launchToTarget(p.target, buildFileIntent())) cancelPick(p)
+            else -> {
+                val fileMime = if (p.kind == "image") "image/*" else "*/*"
+                if (!launchToTarget(p.target, buildFileIntent(fileMime))) cancelPick(p)
+            }
         }
     }
 
@@ -1588,9 +1653,9 @@ fun HomeworkScreen(
         }
     }
 
-    // 键盘：用 imePadding 让 WebView 跟着窗口 resize。之前试过「不 resize、只滚动输入框」，
-    // 会导致文字和光标错位（WebView 依赖窗口尺寸变化来重新定位输入法区域），所以保留 resize。
-    Column(Modifier.fillMaxSize().imePadding()) {
+    // 键盘：动画期间不 resize（跟手），动画结束由 ImeSettledState 给最终高度、只 resize 一次，
+    // 既不会逐帧重排软件层 WebView，动画结束后光标位置也正确。
+    Column(Modifier.fillMaxSize()) {
         if (detailMode) {
             detailHeader()
             if (detailLoading) {
@@ -1602,7 +1667,10 @@ fun HomeworkScreen(
                 Text("请先登录学习通", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            Modifier.weight(1f).fillMaxWidth()
+                .padding(bottom = with(density) { imeBottomPx.toDp() })
+        ) {
             if (!detailMode && !loginNeeded) {
                 HomeworkListBody(
                     header = header,
@@ -1657,9 +1725,13 @@ fun HomeworkScreen(
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
         ) {
             SheetTitle(if (prompt.kind == "file") "选择文件" else "选择图片来源")
-            SheetRow("拍照") { launchPickSource("camera") }
-            SheetRow("从相册选择") { launchPickSource("album") }
-            SheetRow("选择文件（任意格式）") { launchPickSource("file") }
+            if (prompt.kind != "file") {
+                SheetRow("拍照") { launchPickSource("camera") }
+                SheetRow("从相册选择") { launchPickSource("album") }
+                SheetRow("选择文件（图片）") { launchPickSource("file") }
+            } else {
+                SheetRow("选择文件（任意格式）") { launchPickSource("file") }
+            }
             SheetRow("取消") { cancelPick(prompt) }
             Spacer(Modifier.height(20.dp))
         }

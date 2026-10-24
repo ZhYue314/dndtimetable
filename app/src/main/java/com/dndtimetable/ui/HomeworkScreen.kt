@@ -223,7 +223,9 @@ textarea{min-height:120px!important;max-width:100%!important;box-sizing:border-b
 .edui-editor,.edui-editor-toolbarbox,.edui-editor-iframeholder{width:100%!important;max-width:100%!important;box-sizing:border-box!important;}
 .edui-editor{min-height:300px!important;}
 .edui-editor-iframeholder{height:240px!important;min-height:240px!important;}
-.edui-editor-iframeholder iframe,iframe[id^="ueditor"]{width:100%!important;height:240px!important;min-height:240px!important;}
+.edui-editor-iframeholder iframe,iframe[id^="ueditor"]{width:100%!important;height:240px!important;min-height:240px!important;border:0!important;}
+.edui-editor{box-sizing:border-box!important;overflow:hidden!important;border-radius:8px!important;}
+.edui-editor-iframeholder{box-sizing:border-box!important;overflow:hidden!important;}
 .edui-editor-toolbarbox,.edui-toolbar{height:auto!important;max-height:none!important;overflow:visible!important;white-space:normal!important;}
 .edui-toolbar>div{float:none!important;display:inline-block!important;vertical-align:middle!important;}
 .dnd-qnav{position:fixed!important;top:0!important;left:0!important;right:0!important;z-index:2147483000!important;display:flex!important;gap:6px!important;align-items:center!important;padding:6px 10px!important;background:#ffffff!important;border-bottom:1px solid #eeeeee!important;overflow-x:auto!important;box-sizing:border-box!important;}
@@ -326,44 +328,144 @@ private const val PC_BRIDGE_JS = """(function(){
     } catch(e){ return false; }
   };
 
-  // 题号导航置顶：把页面右侧的题号选择条搬到网页顶部固定（样式见 PC_MOBILE_CSS 的 .dnd-qnav）
-  D.qnav = function(){
+  // ---- 跨（同源）iframe 查找：提交按钮/题号导航可能在子 iframe 里 ----
+  D.docs = function(){
+    var docs = [document];
     try {
-      if (!document.body) return;
-      if (document.getElementById('dnd-qnav')) return;
-      var best = null, bestCount = 0;
-      var cands = document.querySelectorAll('div,ul,ol,section');
-      for (var i = 0; i < cands.length; i++) {
-        var el = cands[i];
-        if (el === document.body) continue;
-        var kids = el.children;
-        if (!kids || kids.length < 2 || kids.length > 30) continue;
-        var cnt = 0;
-        for (var j = 0; j < kids.length; j++) {
-          var c = kids[j];
-          var t = String(c.textContent || '').replace(/\s+/g, '');
-          if (!/^\d{1,3}$/.test(t)) continue;
-          var isNav = c.tagName === 'A' || c.tagName === 'BUTTON' ||
-            (c.getAttribute && (c.getAttribute('onclick') || c.getAttribute('href')));
-          if (isNav) cnt++;
-        }
-        if (cnt >= 2 && cnt > bestCount) { best = el; bestCount = cnt; }
+      var fs = document.querySelectorAll('iframe');
+      for (var i = 0; i < fs.length; i++) {
+        try { var d = fs[i].contentDocument; if (d && d.body) docs.push(d); } catch(e){}
       }
-      if (!best) { log('题号导航未找到'); return; }
-      var host = best.parentNode;
-      var bar = document.createElement('div');
-      bar.id = 'dnd-qnav';
-      bar.className = 'dnd-qnav';
-      var title = document.createElement('span');
-      title.className = 'dnd-qnav-title';
-      title.textContent = '题目';
-      bar.appendChild(title);
-      while (best.firstChild) bar.appendChild(best.firstChild);
-      document.body.insertBefore(bar, document.body.firstChild);
-      if (host && host !== document.body) { host.style.display = 'none'; }
-      document.body.classList.add('dnd-has-qnav');
-      log('题号导航已置顶 count=' + bestCount + ' host=' + (host && host.className ? String(host.className).slice(0, 60) : '-'));
+    } catch(e){}
+    return docs;
+  };
+
+  D.injectDocStyle = function(d){
+    try {
+      if (!d || d.getElementById('dnd-ui-style')) return;
+      var st = d.createElement('style');
+      st.id = 'dnd-ui-style';
+      st.textContent = '.dnd-qnav{position:fixed!important;top:0!important;left:0!important;right:0!important;z-index:2147483000!important;display:flex!important;gap:6px!important;align-items:center!important;padding:6px 10px!important;background:#ffffff!important;border-bottom:1px solid #eeeeee!important;overflow-x:auto!important;box-sizing:border-box!important}.dnd-qnav-title{flex:0 0 auto!important;font-size:13px!important;color:#888888!important}.dnd-qnav a,.dnd-qnav button,.dnd-qnav span:not(.dnd-qnav-title){flex:0 0 auto!important;display:inline-block!important;min-width:38px!important;height:34px!important;line-height:32px!important;text-align:center!important;border:1px solid #d6e0f5!important;border-radius:17px!important;color:#3A6FF7!important;font-size:15px!important;background:#ffffff!important;text-decoration:none!important}body.dnd-has-qnav{padding-top:52px!important}.dnd-submit{position:fixed!important;right:20px!important;bottom:36px!important;z-index:2147483000!important;min-width:88px!important;height:46px!important;line-height:46px!important;text-align:center!important;border-radius:23px!important;background:linear-gradient(90deg,#5B8DFF,#4A6BFF)!important;color:#ffffff!important;font-size:17px!important;box-shadow:0 4px 12px rgba(58,111,247,0.35)!important;cursor:pointer!important;';
+      (d.head || d.documentElement).appendChild(st);
+    } catch(e){}
+  };
+
+  D.ensureQnav = function(){
+    try {
+      var docs = D.docs();
+      for (var di = 0; di < docs.length; di++) {
+        var d = docs[di];
+        if (!d || !d.body || d.getElementById('dnd-qnav')) continue;
+        var best = null, bestCount = 0;
+        var cands = d.querySelectorAll('div,ul,ol,section');
+        for (var i = 0; i < cands.length; i++) {
+          var el = cands[i];
+          if (el === d.body) continue;
+          var kids = el.children;
+          if (!kids || kids.length < 2 || kids.length > 30) continue;
+          var cnt = 0;
+          for (var j = 0; j < kids.length; j++) {
+            var c = kids[j];
+            var t = String(c.textContent || '').replace(/\s+/g, '');
+            if (!/^\d{1,3}$/.test(t)) continue;
+            var isNav = c.tagName === 'A' || c.tagName === 'BUTTON' ||
+              (c.getAttribute && (c.getAttribute('onclick') || c.getAttribute('href')));
+            if (isNav) cnt++;
+          }
+          if (cnt >= 2 && cnt > bestCount) { best = el; bestCount = cnt; }
+        }
+        if (!best) continue;
+        D.injectDocStyle(d);
+        var host = best.parentNode;
+        var bar = d.createElement('div');
+        bar.id = 'dnd-qnav';
+        bar.className = 'dnd-qnav';
+        var title = d.createElement('span');
+        title.className = 'dnd-qnav-title';
+        title.textContent = '题目';
+        bar.appendChild(title);
+        while (best.firstChild) bar.appendChild(best.firstChild);
+        d.body.insertBefore(bar, d.body.firstChild);
+        if (host && host !== d.body) host.style.display = 'none';
+        d.body.classList.add('dnd-has-qnav');
+        log('题号导航已置顶 doc=' + di + ' count=' + bestCount);
+        return true;
+      }
+      // 未找到时输出候选容器（tag + class + 数字子元素数），便于下一轮精确适配
+      var dump = [];
+      var docs2 = D.docs();
+      for (var di2 = 0; di2 < docs2.length; di2++) {
+        var dd = docs2[di2];
+        if (!dd || !dd.body) continue;
+        var cs = dd.querySelectorAll('div,ul,ol,section');
+        for (var ii = 0; ii < cs.length && dump.length < 6; ii++) {
+          var ee = cs[ii];
+          var kk = ee.children;
+          if (!kk) continue;
+          var num = 0;
+          for (var jj = 0; jj < kk.length; jj++) {
+            if (/^\d{1,3}$/.test(String(kk[jj].textContent || '').replace(/\s+/g, ''))) num++;
+          }
+          if (num >= 2) dump.push('doc' + di2 + ':' + ee.tagName + '.' + String(ee.className || '').slice(0, 30) + ' n=' + num);
+        }
+      }
+      log('题号导航未找到 候选 ' + dump.join(' | '));
     } catch(e) { log('题号导航异常 ' + e); }
+    return false;
+  };
+
+  D.ensureSubmit = function(){
+    try {
+      var docs = D.docs();
+      for (var di = 0; di < docs.length; di++) {
+        var d = docs[di];
+        if (!d || !d.body || d.getElementById('dnd-submit')) continue;
+        var el = null;
+        var cands = d.querySelectorAll('a,button,input,span,div');
+        for (var i = 0; i < cands.length; i++) {
+          var e = cands[i];
+          var t = String(e.textContent || e.value || '').replace(/\s+/g, '');
+          var oc = (e.getAttribute && e.getAttribute('onclick')) || '';
+          if (oc.indexOf('btnBlueSubmit') >= 0 || oc.indexOf('submit') >= 0 || t === '提交' || t === '提交作业') {
+            if (e.offsetWidth > 0 && e.offsetHeight > 0 && e.offsetHeight < 80) { el = e; break; }
+          }
+        }
+        if (!el) continue;
+        D.injectDocStyle(d);
+        var cap = d.createElement('div');
+        cap.id = 'dnd-submit';
+        cap.className = 'dnd-submit';
+        cap.textContent = '提交';
+        cap.onclick = function(ev){ try { if (ev) ev.stopPropagation(); el.click(); } catch(e){} };
+        d.body.appendChild(cap);
+        try { el.style.display = 'none'; } catch(e){}
+        log('提交按钮已改为悬浮胶囊 doc=' + di + ' tag=' + el.tagName + ' cls=' + String(el.className || '').slice(0, 40));
+        return true;
+      }
+      log('提交按钮未找到');
+    } catch(e) { log('提交胶囊异常 ' + e); }
+    return false;
+  };
+
+  D.diag = function(){
+    try {
+      var docs = D.docs();
+      log('页面结构 docs=' + docs.length);
+      for (var di = 0; di < docs.length; di++) {
+        var d = docs[di];
+        if (!d || !d.body) continue;
+        var subs = [];
+        var els = d.querySelectorAll('a,button,input');
+        for (var i = 0; i < els.length && subs.length < 6; i++) {
+          var e = els[i];
+          var t = String(e.textContent || e.value || '').replace(/\s+/g, '').slice(0, 10);
+          if (t.indexOf('提交') >= 0 || t.indexOf('保存') >= 0 || t.indexOf('暂存') >= 0) {
+            subs.push(e.tagName + '.' + String(e.className || '').slice(0, 30) + '#' + String(e.id || '') + '=' + t);
+          }
+        }
+        if (subs.length) log('doc' + di + ' 按钮候选 ' + subs.join(' | '));
+      }
+    } catch(e) { log('结构诊断异常 ' + e); }
   };
 
   D.mobile = function(css){
@@ -382,8 +484,8 @@ private const val PC_BRIDGE_JS = """(function(){
         (document.head || document.documentElement).appendChild(s);
       }
       setTimeout(function(){ try { D.fit(); } catch(e){} }, 800);
-      setTimeout(function(){ try { D.fit(); D.qnav(); } catch(e){} }, 2500);
-      setTimeout(function(){ try { D.qnav(); } catch(e){} }, 5000);
+      setTimeout(function(){ try { D.fit(); D.ensureQnav(); D.ensureSubmit(); } catch(e){} }, 2500);
+      setTimeout(function(){ try { D.diag(); D.ensureQnav(); D.ensureSubmit(); } catch(e){} }, 5000);
       if (!D.watchTimer) {
         var n = 0;
         D.watchTimer = setInterval(function(){
@@ -1245,17 +1347,6 @@ fun HomeworkScreen(
         }
     }
 
-    /** 点悬浮「提交」：等价于点页面自己的提交按钮（确认框由页面 confirm → 原生对话框继续）。 */
-    fun submitFromPage() {
-        val wv = webRef ?: return
-        val js = """(function(){try{var els=document.querySelectorAll('a,button,input,div,span');for(var i=0;i<els.length;i++){var e=els[i];var oc='';try{oc=e.getAttribute('onclick')||'';}catch(x){}if(oc.indexOf('btnBlueSubmit')>=0){try{e.click();}catch(y){}return 'onclick';}var t=String(e.textContent||e.value||'').replace(/\s+/g,'');if((t==='提交'||t==='提交作业')&&e.offsetWidth>0&&e.offsetHeight>0&&e.offsetHeight<80){try{e.click();}catch(z){}return 'text';}}return 'notfound';}catch(err){return 'err';}})()"""
-        wv.evaluateJavascript(js) { raw ->
-            val r = raw?.trim()?.trim('"').orEmpty()
-            AppLog.a("作业 点提交结果 $r")
-            if (r == "notfound") toast("没找到页面提交按钮")
-        }
-    }
-
     /** 返回：没作答直接退出；作答页写过内容才弹「保存并退出 / 不保存 / 取消」。 */
     fun requestExit() {
         if (!detailMode) return
@@ -1454,6 +1545,15 @@ fun HomeworkScreen(
                 return true
             }
 
+            /** 页面 beforeunload：系统默认会弹「确认离开」对话框（重新进入作答页时会闪出来），直接允许离开。 */
+            override fun onJsBeforeUnload(
+                view: WebView?, url: String?, message: String?, result: JsResult?
+            ): Boolean {
+                AppLog.a("作业 beforeunload 自动离开")
+                runCatching { result?.confirm() }
+                return true
+            }
+
             /** 详情页标题跟随页面。 */
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (detailMode && !title.isNullOrBlank() && title != "作业") detailTitle = title
@@ -1517,9 +1617,10 @@ fun HomeworkScreen(
                     when (pcPageKind(url)) {
                         "dowork", "preview", "prompt" -> {
                             detailReady = true
-                            detailLoading = false
                             AppLog.a("作业 PC 页类型=${pcPageKind(url)} host=${urlBrief(url)}")
                             injectPcPage(view)
+                            // 先注入手机布局再显示，避免未样式化的电脑页闪一帧
+                            view.postDelayed({ if (detailMode) detailLoading = false }, 300)
                         }
                         "task" -> view.postDelayed({
                             // 入口页可能还在服务端跳转：稍等，仍停在入口页再判定
@@ -1730,24 +1831,6 @@ fun HomeworkScreen(
                     else -> Modifier.align(Alignment.BottomStart).size(1.dp)
                 }
             )
-            // 作答页悬浮「提交」胶囊（页面自己的提交按钮在手机上可能看不到；点它等价于点页面提交）
-            if (detailMode && detailReady && imeBottomPx == 0 && !exitPrompt) {
-                Box(
-                    Modifier.align(Alignment.BottomEnd)
-                        .padding(end = 20.dp, bottom = 36.dp)
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(MaterialTheme.colorScheme.primary)
-                        .clickable { submitFromPage() }
-                        .padding(horizontal = 26.dp, vertical = 12.dp)
-                ) {
-                    Text(
-                        "提交",
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
         }
     }
 

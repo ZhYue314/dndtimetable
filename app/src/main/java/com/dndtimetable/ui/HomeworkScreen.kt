@@ -228,8 +228,10 @@ header,nav,footer,#header,#footer,.header,.footer,.nav,.navbar,.topbar,.top-bar,
 .edui-toolbar>div{float:none!important;display:inline-block!important;vertical-align:middle!important;}
 .edui-editor-iframeholder{width:100%!important;max-width:100%!important;height:260px!important;min-height:260px!important;border:1px solid #e8eef7!important;border-radius:0 0 10px 10px!important;box-sizing:border-box!important;overflow:hidden!important;background:#ffffff!important;}
 .edui-editor-iframeholder iframe,iframe[id^="ueditor"]{display:block!important;width:100%!important;height:258px!important;min-height:258px!important;border:0!important;background:#ffffff!important;}
-textarea,input[type="text"],input[type="number"],input[type="password"]{display:block!important;width:calc(100vw - 32px)!important;max-width:calc(100vw - 32px)!important;box-sizing:border-box!important;margin:10px auto 16px!important;padding:10px 14px!important;font-size:16px!important;line-height:1.6!important;color:#222222!important;background:#ffffff!important;border:1px solid #dbe3ef!important;border-radius:10px!important;min-height:48px!important;}
+textarea,input[type="text"],input[type="number"],input[type="password"]{width:calc(100vw - 32px)!important;max-width:calc(100vw - 32px)!important;box-sizing:border-box!important;margin:10px auto 16px!important;padding:10px 14px!important;font-size:16px!important;line-height:1.6!important;color:#222222!important;background:#ffffff!important;border:1px solid #dbe3ef!important;border-radius:10px!important;min-height:48px!important;}
 textarea{min-height:150px!important;}
+textarea[style*="display:none"],textarea[style*="display: none"]{display:none!important;}
+input[type="hidden"]{display:none!important;}
 [module="insertAttach"],.insertAttach,.attachList,.attachment{max-width:calc(100vw - 32px)!important;margin:10px auto!important;padding:10px 12px!important;background:#f7f9fc!important;border:1px solid #e8eef7!important;border-radius:10px!important;box-sizing:border-box!important;}
 .dnd-qnav{position:fixed!important;top:0!important;left:0!important;right:0!important;z-index:9999!important;display:flex!important;gap:8px!important;align-items:center!important;padding:8px 12px!important;background:#ffffff!important;border-bottom:1px solid #e8eef7!important;box-shadow:0 2px 8px rgba(0,0,0,0.04)!important;overflow-x:auto!important;box-sizing:border-box!important;}
 .dnd-qnav-title{flex:0 0 auto!important;font-size:13px!important;color:#888888!important;margin-right:2px!important;}
@@ -261,7 +263,11 @@ body.dnd-popup-open .dnd-submit{display:none!important;}
 .dnd-dark .dnd-qnav{background:#1b1b1b!important;border-color:#2c2c2c!important;}
 .dnd-dark .dnd-qnav a,.dnd-dark .dnd-qnav li{border-color:#3a4a66!important;color:#8fb2ff!important;background:#232323!important;}
 .dnd-dark .dnd-popup{background:#242424!important;color:#eeeeee!important;}
-.dnd-dark .dnd-popup .dnd-popup-cancel{background:#333333!important;color:#cccccc!important;}"""
+.dnd-dark .dnd-popup .dnd-popup-cancel{background:#333333!important;color:#cccccc!important;}
+.dnd-dark .edui-toolbar .edui-btn,.dnd-dark .edui-toolbar .edui-combox,.dnd-dark .edui-toolbar .edui-splitbutton,.dnd-dark .edui-toolbar .edui-dialog{filter:invert(0.88) brightness(1.15)!important;}
+.dnd-dark .edui-editor-body{background:#1e1e1e!important;color:#e0e0e0!important;}
+.dnd-dark .edui-editor iframe{background:#1e1e1e!important;}
+.dnd-dark .questionLi,.dnd-dark .TiMu{color:#e6e6e6!important;}"""
 
 /**
  * 电脑版作答页注入脚本（每页注入一次）：
@@ -334,6 +340,16 @@ private const val PC_BRIDGE_JS = """(function(){
         }
       }
       if (fixed && document.body) document.body.classList.add('dnd-has-bar');
+      try {
+        var eds = document.querySelectorAll('.edui-editor');
+        var cw = document.documentElement.clientWidth || window.innerWidth || 360;
+        for (var q = 0; q < eds.length; q++) {
+          eds[q].style.setProperty('width', (cw - 32) + 'px', 'important');
+          eds[q].style.setProperty('max-width', (cw - 32) + 'px', 'important');
+          eds[q].style.setProperty('margin-left', 'auto', 'important');
+          eds[q].style.setProperty('margin-right', 'auto', 'important');
+        }
+      } catch(e){}
       var fs = document.querySelectorAll('iframe');
       for (var k = 0; k < fs.length; k++) {
         try {
@@ -343,7 +359,7 @@ private const val PC_BRIDGE_JS = """(function(){
             var st = d.createElement('style');
             st.id = 'dnd-iframe-style';
             st.textContent = 'html,body{max-width:100%!important;overflow-x:hidden!important}' +
-              (window.__dndDark ? 'html,body{background:#1e1e1e!important;color:#e0e0e0!important}' : '') +
+              (window.__dndDark ? 'html,body{background:#1e1e1e!important;color:#e0e0e0!important}body{color:#e0e0e0!important}' : '') +
               'body{min-height:200px!important}img,video,table{max-width:100%!important;height:auto!important}';
             (d.head || d.documentElement).appendChild(st);
           }
@@ -549,6 +565,7 @@ private const val PC_BRIDGE_JS = """(function(){
         s.textContent = css;
         (document.head || document.documentElement).appendChild(s);
       }
+      try { D.fit(); } catch(e){}
       setTimeout(function(){ try { D.fit(); } catch(e){} }, 800);
       setTimeout(function(){ try { D.fit(); D.ensureQnav(); D.ensureSubmit(); } catch(e){} }, 2500);
       setTimeout(function(){ try { D.diag(); D.ensureQnav(); D.ensureSubmit(); } catch(e){} }, 5000);

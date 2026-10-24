@@ -46,9 +46,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.MoreVert
@@ -60,9 +62,12 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -75,8 +80,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -161,6 +168,24 @@ private const val DETAIL_BRIDGE_JS = """(function(){
     log('选图请求 ' + (name || '-') + (fileMode ? ' file' : ' image'));
     try { window.DndBridge.pickFile(fileMode ? 'file' : 'image'); }
     catch(e){ D.busy = false; log('原生选择器不可用'); toast('无法打开选择器'); }
+  };
+
+  D.dirtyFlag = false;
+  // 是否已经作答（有输入文字/已选附件）；没有作答时返回不再弹「保存并退出」
+  D.isDirty = function(){
+    try {
+      if (D.dirtyFlag) return true;
+      var els = document.querySelectorAll('textarea,input');
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        var t = String(el.type || '').toLowerCase();
+        if (t === 'hidden' || t === 'button' || t === 'submit' || t === 'checkbox' || t === 'radio' || t === 'file') continue;
+        if (String(el.value || '').trim()) return true;
+      }
+      var ces = document.querySelectorAll('[contenteditable="true"]');
+      for (var j = 0; j < ces.length; j++) { if (String(ces[j].textContent || '').trim()) return true; }
+    } catch(e){}
+    return false;
   };
 
   D.pageSig = function(){
@@ -282,7 +307,26 @@ private const val DETAIL_BRIDGE_JS = """(function(){
     var rich = D.buildRich(url, meta);
     var nested = JSON.parse(JSON.stringify(rich));
     nested.data = { url: url, imageUrl: url, imagePath: url, path: url, fileUrl: url, name: meta.name || 'image.jpg', size: meta.size || 0, type: meta.mime || 'image/jpeg' };
-    var list = [
+    var b64 = (res && res.base64) ? String(res.base64) : '';
+    var fm = { name: (meta && meta.name) || 'image.png', size: (meta && meta.size) || 0, type: (meta && meta.mime) || 'image/png', mime: (meta && meta.mime) || 'image/png', suffix: 'png', ext: 'png' };
+    function withFields(extra) {
+      var o = {};
+      for (var a in fm) o[a] = fm[a];
+      for (var b in extra) o[b] = extra[b];
+      return o;
+    }
+    var filesVariants = [];
+    try {
+      filesVariants = [
+        { tag: 'files-url', value: { camera: false, files: [url] } },
+        { tag: 'files-data', value: { camera: false, files: [withFields({ data: url, url: url, base64: b64 })] } },
+        { tag: 'files-b64', value: { camera: false, files: [withFields({ base64: b64, data: b64, content: b64 })] } },
+        { tag: 'files-path', value: { camera: false, files: [withFields({ path: url, localPath: url, imageUrl: url, fileUrl: url })] } },
+        { tag: 'files-dataurl', value: { camera: false, files: [withFields({ dataUrl: url, dataURL: url, src: url })] } },
+        { tag: 'camera-files', value: { camera: false, files: [url], paths: [url], imageUrls: [url], urls: [url] } }
+      ];
+    } catch(e){}
+    var list = filesVariants.concat([
       { tag: 'hybrid', value: D.makeHybrid(rich, url) },
       { tag: 'json', value: JSON.stringify(rich) },
       { tag: 'object', value: rich },
@@ -295,7 +339,7 @@ private const val DETAIL_BRIDGE_JS = """(function(){
       { tag: 'url', value: url },
       { tag: 'array', value: [url] },
       { tag: 'array-object', value: [{ url: url, imageUrl: url, path: url, name: meta.name || 'image.jpg', size: meta.size || 0 }] }
-    ];
+    ]);
     // 页面若走浏览器上传（读 File/Blob），给一个真实 File 对象
     try {
       if (res && res.base64) {
@@ -334,7 +378,13 @@ private const val DETAIL_BRIDGE_JS = """(function(){
       var src = D.cbSrc || '';
       var jsonFirst = /JSON\.parse/.test(src);
       var strFirst = /typeof[^;\n]{0,40}['"]string['"]/.test(src);
+      var filesFirst = /uploadFile|object\.files|\.files\b/i.test(src);
       function score(tag){
+        if (filesFirst) {
+          if (tag.indexOf('files') === 0) return 0;
+          if (tag === 'camera-files') return 1;
+          return 3;
+        }
         if (strFirst) return tag === 'url' ? 0 : (tag === 'json' ? 1 : (tag === 'hybrid' ? 2 : 3));
         if (jsonFirst) {
           if (tag === 'json' || tag.indexOf('json') === 0) return 0;
@@ -361,6 +411,7 @@ private const val DETAIL_BRIDGE_JS = """(function(){
     D.lastReq = null;
     if (!url) { log('取消选图'); return; }
     log('选图结果 ' + (res.name || '-') + ' ' + (res.size || 0) + 'B');
+    D.dirtyFlag = true;
     D.attemptBefore = D.pageSig();
     D.attemptIndex = 0;
     D.attempts = D.orderAttempts(D.buildAttempts(url, res));
@@ -387,6 +438,33 @@ private const val DETAIL_BRIDGE_JS = """(function(){
       }
       if (hits.length) log('页面函数 ' + hits.slice(0, 24).join(','));
       if (hits.length > 24) log('页面函数(续) ' + hits.slice(24, 48).join(','));
+    } catch(e){}
+  };
+
+  // 打印页面自己的上传函数源码（手机页把「图片上传」交给页面 JS，契约在源码里）
+  D.dumpUploadFns = function(){
+    try {
+      var names = ['uploadFile', 'imgUploadHandler', 'uploadImage', 'uploadImg', 'upload'];
+      var found = false;
+      for (var i = 0; i < names.length; i++) {
+        try {
+          var f = window[names[i]];
+          if (typeof f === 'function') {
+            found = true;
+            log('函数源码[' + names[i] + '] ' + String(f).replace(/\s+/g, ' ').slice(0, 600));
+          }
+        } catch(e){}
+      }
+      if (!found) {
+        try {
+          var scripts = document.getElementsByTagName('script');
+          for (var s = 0; s < scripts.length; s++) {
+            var txt = String((scripts[s] && scripts[s].textContent) || '');
+            var idx = txt.indexOf('function uploadFile');
+            if (idx >= 0) { log('内联uploadFile ' + txt.slice(idx, idx + 600).replace(/\s+/g, ' ')); break; }
+          }
+        } catch(e2){}
+      }
     } catch(e){}
   };
 
@@ -484,6 +562,17 @@ private const val DETAIL_BRIDGE_JS = """(function(){
       }
     } catch(e){}
     try {
+      if (typeof window.uploadFile === 'function' && !window.uploadFile.__dndWrapped) {
+        var origUpload = window.uploadFile;
+        window.uploadFile = function(file, suffix, cb){
+          try { log('uploadFile 入参 ' + (typeof file) + ' ' + JSON.stringify(file).slice(0, 240)); } catch(e){}
+          try { return origUpload.apply(window, arguments); } catch(e){ log('uploadFile 异常 ' + e); throw e; }
+        };
+        window.uploadFile.__dndWrapped = true;
+        log('已包裹 uploadFile');
+      }
+    } catch(e){}
+    try {
       if (!window.androidjsbridge) {
         window.androidjsbridge = { postNotification: function(name, info){ try { D.onNative(name, info); } catch(e){} } };
       }
@@ -545,22 +634,6 @@ private const val DETAIL_BRIDGE_JS = """(function(){
     } catch(e){}
   };
 
-  // 键盘弹出时（作答页输入框常在底部）：focus 后把输入框滚到可视区，避免被键盘挡住。
-  // 不依赖 WebView 逐帧 resize（软件层渲染会卡），只在键盘动画结束后滚一次。
-  try {
-    document.addEventListener('focusin', function(ev){
-      setTimeout(function(){
-        try {
-          var vv = window.visualViewport;
-          if (!vv || typeof vv.height !== 'number') return;
-          if (vv.height >= window.innerHeight - 60) return;
-          var el = ev.target;
-          if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        } catch(e){}
-      }, 380);
-    }, true);
-  } catch(e){}
-
   // 兜底：相机图标没走桥（或桥名不匹配）时，按 class/alt/src 关键词捕捉点击
   try {
     document.addEventListener('click', function(ev){
@@ -594,6 +667,8 @@ private const val DETAIL_BRIDGE_JS = """(function(){
   D.patch();
   setTimeout(function(){ try { D.dumpFns(); } catch(e){} }, 1500);
   setTimeout(function(){ try { D.dumpFns(); } catch(e){} }, 4500);
+  setTimeout(function(){ try { D.dumpUploadFns(); } catch(e){} }, 2000);
+  setTimeout(function(){ try { D.dumpUploadFns(); } catch(e){} }, 6000);
   var tries = 0;
   var timer = setInterval(function(){ D.patch(); if (++tries > 20) clearInterval(timer); }, 500);
 })()"""
@@ -1183,12 +1258,28 @@ fun HomeworkScreen(
         }
     }
 
-    /** 作答中返回：先问「保存并退出 / 不保存 / 取消」（对齐学习通 App 的退出确认）。 */
+    /** 返回：没作答就直接退出；作答页写过内容才弹「保存并退出 / 不保存 / 取消」。 */
     fun requestExit() {
         if (!detailMode) return
-        val u = webRef?.url.orEmpty()
-        if (u.contains("doHomeWork")) {
-            exitPrompt = true
+        val wv = webRef
+        val u = wv?.url.orEmpty()
+        if (u.contains("doHomeWork") && wv != null) {
+            wv.evaluateJavascript("window.__dndBridge ? window.__dndBridge.isDirty() : true") { raw ->
+                val dirty = raw?.trim()?.trim('"') == "true"
+                if (dirty) {
+                    exitPrompt = true
+                } else {
+                    webRef?.stopLoading()
+                    exitDetail(true)
+                }
+            }
+            // 兜底：JS 回调没回来（页面卡住/渲染进程异常）也要能退出
+            wv.postDelayed({
+                if (detailMode && !exitPrompt) {
+                    webRef?.stopLoading()
+                    exitDetail(true)
+                }
+            }, 600)
         } else {
             webRef?.stopLoading()
             exitDetail(true)
@@ -1497,10 +1588,9 @@ fun HomeworkScreen(
         }
     }
 
-    // 注意：这里不用 imePadding（详情 WebView 是软件层渲染，逐帧改布局会拖慢输入法动画）。
-    // 键盘弹出时由注入脚本在 focus 后把输入框滚到可视区（见 DETAIL_BRIDGE_JS 的 focusin 处理），
-    // WebView 本身不做逐帧重排，键盘动画更跟手。
-    Column(Modifier.fillMaxSize()) {
+    // 键盘：用 imePadding 让 WebView 跟着窗口 resize。之前试过「不 resize、只滚动输入框」，
+    // 会导致文字和光标错位（WebView 依赖窗口尺寸变化来重新定位输入法区域），所以保留 resize。
+    Column(Modifier.fillMaxSize().imePadding()) {
         if (detailMode) {
             detailHeader()
             if (detailLoading) {
@@ -1556,40 +1646,40 @@ fun HomeworkScreen(
         }
     }
 
-    // 「选择来源」：拍照 / 相册 / 文件（文件可选 docx、java、c、视频、音频等任意文件）
+    // 「选择来源」：底部面板（拍照 / 相册 / 文件；文件可选 docx、java、c、视频、音频等任意文件）
     val prompt = pickPrompt
     if (prompt != null) {
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { cancelPick(prompt) },
-            title = { Text(if (prompt.kind == "file") "选择文件" else "选择图片") },
-            text = {
-                Column {
-                    TextButton({ launchPickSource("camera") }, Modifier.fillMaxWidth()) { Text("拍照") }
-                    TextButton({ launchPickSource("album") }, Modifier.fillMaxWidth()) { Text("从相册选择") }
-                    TextButton({ launchPickSource("file") }, Modifier.fillMaxWidth()) { Text("选择文件（任意格式）") }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton({ cancelPick(prompt) }) { Text("取消") } }
-        )
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            dragHandle = null,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        ) {
+            SheetTitle(if (prompt.kind == "file") "选择文件" else "选择图片来源")
+            SheetRow("拍照") { launchPickSource("camera") }
+            SheetRow("从相册选择") { launchPickSource("album") }
+            SheetRow("选择文件（任意格式）") { launchPickSource("file") }
+            SheetRow("取消") { cancelPick(prompt) }
+            Spacer(Modifier.height(20.dp))
+        }
     }
 
-    // 作答中返回：保存并退出 / 不保存 / 取消（对齐学习通 App）
+    // 作答中返回：底部面板（保存并退出 / 不保存 / 取消，对齐学习通 App）
     if (exitPrompt) {
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { exitPrompt = false },
-            title = { Text("是否退出答题？") },
-            text = null,
-            confirmButton = {
-                Column {
-                    TextButton({ saveAndExit() }, Modifier.fillMaxWidth()) { Text("保存并退出") }
-                    TextButton({ discardAndExit() }, Modifier.fillMaxWidth()) {
-                        Text("不保存", color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            },
-            dismissButton = { TextButton({ exitPrompt = false }) { Text("取消") } }
-        )
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            dragHandle = null,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        ) {
+            SheetTitle("是否退出答题？")
+            SheetRow("保存并退出") { saveAndExit() }
+            SheetRow("不保存", color = MaterialTheme.colorScheme.error) { discardAndExit() }
+            SheetRow("取消") { exitPrompt = false }
+            Spacer(Modifier.height(20.dp))
+        }
     }
 
     // 页面 confirm（提交确认/退出确认等）转成 App 原生对话框
@@ -1767,6 +1857,31 @@ private fun HomeworkRow(
             }
         }
     }
+}
+
+/** 底部面板标题（学习通 App 风格：灰字居中）。 */
+@Composable
+private fun SheetTitle(text: String) {
+    Text(
+        text,
+        Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 14.dp),
+        textAlign = TextAlign.Center,
+        fontSize = 15.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+/** 底部面板整行选项（上下细分隔线、居中、可点）。 */
+@Composable
+private fun SheetRow(text: String, color: Color = Color.Unspecified, onClick: () -> Unit) {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+    Text(
+        text,
+        Modifier.fillMaxWidth().clickable { onClick() }.padding(vertical = 16.dp),
+        textAlign = TextAlign.Center,
+        fontSize = 17.sp,
+        color = if (color == Color.Unspecified) MaterialTheme.colorScheme.onSurface else color
+    )
 }
 
 private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")

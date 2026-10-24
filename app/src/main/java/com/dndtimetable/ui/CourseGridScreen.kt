@@ -119,6 +119,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -319,133 +320,146 @@ fun CourseGridScreen(
     val week = baseWeek + weekOffset
     LaunchedEffect(week) { emptySel = null }
 
-    // 整页纵向滚动：标题工具条随页滚走，日期表头到顶后自然停住（吸顶）。网格固定为「一屏 − 悬浮底栏区」，
-    // 标题滚走后 1~10 节正好落在胶囊上方看全；标题还在时网格向下延伸、从胶囊下方经过，
-    // 胶囊四周透明区域仍能看到课表内容（与其他顶级页一致）。
+    // 默认一屏完整显示 1~10 节（标题栏 + 日期栏 + 10 节都落在悬浮胶囊上方）；
+    // 整页可上滑：标题工具条（第n周 / 日期 / 加号 / 设置）先随页滚走，日期栏到顶后停住（吸顶）。
+    // 标题收起后 10 节仍完整可见；胶囊四周为透明页面底色（内容不再从胶囊下方经过）。
     // 左右留白从 16dp 收到 8dp：窄屏把宽度让给课程格（更多课程名字符）
     val pageScroll = rememberScrollState()
-    val navReserve = 84.dp
+    val navReserve = 84.dp   // 悬浮底栏区：胶囊高 58dp + 距底 20dp + 余量
+    val density = LocalDensity.current
+    // 标题工具条（含可选导入提示）实际高度：只用于算底部滚动留白，让整页正好能上滑到标题滚出、日期栏到顶
+    var titleBlockH by remember { mutableStateOf(61.dp) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val pageHeight = maxHeight
-        Column(
-            Modifier.fillMaxSize().verticalScroll(pageScroll)
-                .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = navReserve),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            val today = DevClock.today()
-            // 标题与日期并成一块（图标行高内）：原先分成两行 + 行距，白占 ~30dp，课表区让不出来
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("第${if (week > 0) week else "—"}周", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(
-                        "${today.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale.CHINA)} ${today} · 左右滑动切换周",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+        Column(Modifier.fillMaxSize().verticalScroll(pageScroll)) {
+            // 一屏高的页面块：标题 + 网格都在里面，整体随页上滑
+            Column(
+                Modifier.fillMaxWidth().height((pageHeight - navReserve).coerceAtLeast(0.dp))
+                    .padding(start = 8.dp, end = 8.dp, top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val today = DevClock.today()
+                // 标题工具条整块量一次高度：整页上滑的滚动留白按它算，保证标题刚好滚出、日期栏到顶
+                Column(
+                    Modifier.fillMaxWidth().onSizeChanged { titleBlockH = with(density) { it.height.toDp() } },
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    // 标题与日期并成一块（图标行高内）：原先分成两行 + 行距，白占 ~30dp，课表区让不出来
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("第${if (week > 0) week else "—"}周", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text(
+                                "${today.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale.CHINA)} ${today} · 左右滑动切换周",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        IconButton(onClick = { AppLog.a("打开 添加内容菜单"); showAddMenu = true }) { Icon(Icons.Rounded.Add, contentDescription = null) }
+                        IconButton(onClick = onSemesterSettings) { Icon(Icons.Rounded.Settings, contentDescription = null) }
+                    }
+                    importMsg?.let { Text(it, fontSize = 13.sp, color = if (it.startsWith("导入成功")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
+                }
+
+                // 学期数据异步加载（null→有值会使 week 0→1），加载完成前不启用切换动画，避免首次进入闪一次侧滑
+                val gridContent: @Composable (Int) -> Unit = { wk ->
+                    val dates = semester?.let { sm ->
+                        // 与周次同一锚点（第 N 周 = 该周周一..周日）：表头日期不会与星期列/课程错位
+                        val ws = ScheduleEngine.weekAnchor(sm).plusDays(((wk - 1) * 7).toLong())
+                        List(7) { ws.plusDays(it.toLong()) }
+                    }
+                    // 按「日期」取课（网格=模板视图，放假日照常显示当天名义课）：
+                    // 调休日=顶上来那天的课（如 9/20 显示 10/6 的课），并记下每门课显示在第几列
+                    // ——调休课要画在当天那一列，而不是它原本的星期列。
+                    val showCourses: List<Pair<Course, Int>> = if (dates == null) {
+                        courses.filter { it.enabled }.map { it to it.weekday }
+                    } else {
+                        dates.flatMap { d ->
+                            ScheduleEngine.gridDayCourses(semester, courses, specials, d)
+                                .map { it to d.dayOfWeek.value }
+                        }
+                    }
+                    // 本格那天整门都不自动免打扰的课：格子上标「不静音」（日期取显示列那一天，调休日按当天判定）
+                    val mutedIds = showCourses.filter { (c, col) ->
+                        if (c.dndPolicy == DndPolicy.OFF) return@filter true
+                        val day = dates?.getOrNull(col - 1) ?: today
+                        // 周末默认不自动免打扰 → 同样标「不静音」，让显示与排程一致（补课/调休日不算周末）
+                        if (!ScheduleEngine.dndAppliesOn(specials, day, weekendDnd)) return@filter true
+                        (c.startPeriod..c.endPeriod).all { ScheduleEngine.dndSuppressed(dndRules, c.id, day.toEpochDay(), it) }
+                    }.map { it.first.id }.toSet()
+                    // 表头日期角标：休=法定节假日，班=调休补课日（按引擎同款判定，与首页/小组件口径一致）
+                    val marks = dates?.map { d ->
+                        val ep = d.toEpochDay()
+                        when {
+                            ScheduleEngine.isHoliday(specials, ep) -> "休"
+                            ScheduleEngine.makeupFor(specials, ep) != null -> "班"
+                            else -> null
+                        }
+                    }
+                    WeekGrid(
+                        periods, showCourses, { colorOf(it) },
+                        onTap = { c, col ->
+                            selected = c
+                            // 「今日」= 点开的那一周里这节课的那天（不是日历今天；调休课即补课当天）
+                            selectedDate = dates?.getOrNull(col - 1)
+                        },
+                        today = today,                 dates = dates, marks = marks ?: emptyList(),
+                        modifier = Modifier.fillMaxSize(),
+                        emptySel = emptySel, copied = clipboardCourse,
+                        muted = mutedIds,
+                        onCellTap = { dow, p -> emptySel = if (emptySel == dow to p) null else dow to p },
+                        onAddAt = { dow, p ->
+                            emptySel = null
+                            // 默认套一个大节（两小节）：点奇数节 → n..n+1；点偶数节 → n-1..n；末节落单则向前收
+                            val s = if (p % 2 == 0 || p == periods.size) (p - 1).coerceAtLeast(1) else p
+                            val e = if (p % 2 == 0) p else (p + 1).coerceAtMost(periods.size)
+                            onAdd(Course(id = 0, name = "", weekday = dow, startPeriod = s, endPeriod = e, startWeek = 1, endWeek = 16, weekType = WeekType.ALL, teacher = null, location = null, enabled = true))
+                        },
+                        onPasteAt = { dow, p ->
+                            // 粘贴前先问贴到哪些周（此前是直接按来源课自己的周范围复制）
+                            if (clipboardCourse != null) pasteAt = dow to p
+                            emptySel = null
+                        }
                     )
                 }
-                Spacer(Modifier.width(8.dp))
-                IconButton(onClick = { AppLog.a("打开 添加内容菜单"); showAddMenu = true }) { Icon(Icons.Rounded.Add, contentDescription = null) }
-                IconButton(onClick = onSemesterSettings) { Icon(Icons.Rounded.Settings, contentDescription = null) }
-            }
-            importMsg?.let { Text(it, fontSize = 13.sp, color = if (it.startsWith("导入成功")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
-
-            // 学期数据异步加载（null→有值会使 week 0→1），加载完成前不启用切换动画，避免首次进入闪一次侧滑
-            val gridContent: @Composable (Int) -> Unit = { wk ->
-                val dates = semester?.let { sm ->
-                    // 与周次同一锚点（第 N 周 = 该周周一..周日）：表头日期不会与星期列/课程错位
-                    val ws = ScheduleEngine.weekAnchor(sm).plusDays(((wk - 1) * 7).toLong())
-                    List(7) { ws.plusDays(it.toLong()) }
-                }
-                // 按「日期」取课（网格=模板视图，放假日照常显示当天名义课）：
-                // 调休日=顶上来那天的课（如 9/20 显示 10/6 的课），并记下每门课显示在第几列
-                // ——调休课要画在当天那一列，而不是它原本的星期列。
-                val showCourses: List<Pair<Course, Int>> = if (dates == null) {
-                    courses.filter { it.enabled }.map { it to it.weekday }
-                } else {
-                    dates.flatMap { d ->
-                        ScheduleEngine.gridDayCourses(semester, courses, specials, d)
-                            .map { it to d.dayOfWeek.value }
-                    }
-                }
-                // 本格那天整门都不自动免打扰的课：格子上标「不静音」（日期取显示列那一天，调休日按当天判定）
-                val mutedIds = showCourses.filter { (c, col) ->
-                    if (c.dndPolicy == DndPolicy.OFF) return@filter true
-                    val day = dates?.getOrNull(col - 1) ?: today
-                    // 周末默认不自动免打扰 → 同样标「不静音」，让显示与排程一致（补课/调休日不算周末）
-                    if (!ScheduleEngine.dndAppliesOn(specials, day, weekendDnd)) return@filter true
-                    (c.startPeriod..c.endPeriod).all { ScheduleEngine.dndSuppressed(dndRules, c.id, day.toEpochDay(), it) }
-                }.map { it.first.id }.toSet()
-                // 表头日期角标：休=法定节假日，班=调休补课日（按引擎同款判定，与首页/小组件口径一致）
-                val marks = dates?.map { d ->
-                    val ep = d.toEpochDay()
-                    when {
-                        ScheduleEngine.isHoliday(specials, ep) -> "休"
-                        ScheduleEngine.makeupFor(specials, ep) != null -> "班"
-                        else -> null
-                    }
-                }
-                WeekGrid(
-                    periods, showCourses, { colorOf(it) },
-                    onTap = { c, col ->
-                        selected = c
-                        // 「今日」= 点开的那一周里这节课的那天（不是日历今天；调休课即补课当天）
-                        selectedDate = dates?.getOrNull(col - 1)
-                    },
-                    today = today,                 dates = dates, marks = marks ?: emptyList(),
-                    modifier = Modifier.fillMaxSize(),
-                    emptySel = emptySel, copied = clipboardCourse,
-                    muted = mutedIds,
-                    onCellTap = { dow, p -> emptySel = if (emptySel == dow to p) null else dow to p },
-                    onAddAt = { dow, p ->
-                        emptySel = null
-                        // 默认套一个大节（两小节）：点奇数节 → n..n+1；点偶数节 → n-1..n；末节落单则向前收
-                        val s = if (p % 2 == 0 || p == periods.size) (p - 1).coerceAtLeast(1) else p
-                        val e = if (p % 2 == 0) p else (p + 1).coerceAtMost(periods.size)
-                        onAdd(Course(id = 0, name = "", weekday = dow, startPeriod = s, endPeriod = e, startWeek = 1, endWeek = 16, weekType = WeekType.ALL, teacher = null, location = null, enabled = true))
-                    },
-                    onPasteAt = { dow, p ->
-                        // 粘贴前先问贴到哪些周（此前是直接按来源课自己的周范围复制）
-                        if (clipboardCourse != null) pasteAt = dow to p
-                        emptySel = null
-                    }
-                )
-            }
-            // 周切换手势只放在网格区域：标题/工具条区域留给全局左右滑切页面。
-            // 网格固定为「一屏 − 悬浮底栏区」：整页上滑、标题滚走后日期表头停到顶部，
-            // 1~10 节正好全部落在胶囊上方；标题还在时网格下沿从胶囊下方经过，胶囊四周透明可见课表。
-            Box(
-                Modifier.fillMaxWidth().height((pageHeight - navReserve).coerceAtLeast(0.dp))
-                    .pointerInput(Unit) {
-                        var accum = 0f
-                        detectHorizontalDragGestures(
-                            onDragStart = { accum = 0f },
-                            onDragEnd = {
-                                val from = weekOffset
-                                when {
-                                    accum < -100f -> weekOffset = clampWeek(weekOffset + 1)   // 左滑 → 下一周
-                                    accum > 100f -> weekOffset = clampWeek(weekOffset - 1)    // 右滑 → 上一周
+                // 周切换手势只放在网格区域：标题/工具条区域留给全局左右滑切页面。
+                // 网格吃掉页面块里标题下的剩余高度：日期栏 + 1~10 节正好填到胶囊上方，默认一屏看全 10 节。
+                Box(
+                    Modifier.fillMaxWidth().weight(1f)
+                        .pointerInput(Unit) {
+                            var accum = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { accum = 0f },
+                                onDragEnd = {
+                                    val from = weekOffset
+                                    when {
+                                        accum < -100f -> weekOffset = clampWeek(weekOffset + 1)   // 左滑 → 下一周
+                                        accum > 100f -> weekOffset = clampWeek(weekOffset - 1)    // 右滑 → 上一周
+                                    }
+                                    if (weekOffset != from) {
+                                        AppLog.a("课表滑动切换周 第${baseWeek + from}周 → 第${baseWeek + weekOffset}周")
+                                    }
                                 }
-                                if (weekOffset != from) {
-                                    AppLog.a("课表滑动切换周 第${baseWeek + from}周 → 第${baseWeek + weekOffset}周")
-                                }
-                            }
-                        ) { change, amount -> change.consume(); accum += amount }
+                            ) { change, amount -> change.consume(); accum += amount }
+                        }
+                ) {
+                    if (semester == null) {
+                        gridContent(0)
+                    } else {
+                        AnimatedContent(
+                            targetState = week,
+                            transitionSpec = {
+                                val fwd = targetState > initialState
+                                (slideInHorizontally { if (fwd) it else -it } togetherWith slideOutHorizontally { if (fwd) -it else it })
+                            },
+                            label = "weekGrid",
+                            modifier = Modifier.fillMaxSize()
+                        ) { wk -> gridContent(wk) }
                     }
-            ) {
-                if (semester == null) {
-                    gridContent(0)
-                } else {
-                    AnimatedContent(
-                        targetState = week,
-                        transitionSpec = {
-                            val fwd = targetState > initialState
-                            (slideInHorizontally { if (fwd) it else -it } togetherWith slideOutHorizontally { if (fwd) -it else it })
-                        },
-                        label = "weekGrid",
-                        modifier = Modifier.fillMaxSize()
-                    ) { wk -> gridContent(wk) }
                 }
             }
+            // 底部留白 = 底栏区 + 顶部留白(4+4) + 标题块高度：整页最多上滑到标题滚出、日期栏刚好到顶
+            Spacer(Modifier.height(navReserve + 8.dp + titleBlockH))
         }
     }
 

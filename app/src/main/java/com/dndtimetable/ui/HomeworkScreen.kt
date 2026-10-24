@@ -224,13 +224,14 @@ textarea{min-height:120px!important;max-width:100%!important;box-sizing:border-b
 .edui-editor{min-height:300px!important;}
 .edui-editor-iframeholder{height:240px!important;min-height:240px!important;}
 .edui-editor-iframeholder iframe,iframe[id^="ueditor"]{width:100%!important;height:240px!important;min-height:240px!important;border:0!important;}
-.edui-editor{box-sizing:border-box!important;overflow:hidden!important;border-radius:8px!important;}
+.edui-editor{box-sizing:border-box!important;overflow:hidden!important;border-radius:8px!important;max-width:calc(100% - 16px)!important;margin-left:auto!important;margin-right:auto!important;}
 .edui-editor-iframeholder{box-sizing:border-box!important;overflow:hidden!important;}
 .edui-editor-toolbarbox,.edui-toolbar{height:auto!important;max-height:none!important;overflow:visible!important;white-space:normal!important;}
 .edui-toolbar>div{float:none!important;display:inline-block!important;vertical-align:middle!important;}
 .dnd-qnav{position:fixed!important;top:0!important;left:0!important;right:0!important;z-index:2147483000!important;display:flex!important;gap:6px!important;align-items:center!important;padding:6px 10px!important;background:#ffffff!important;border-bottom:1px solid #eeeeee!important;overflow-x:auto!important;box-sizing:border-box!important;}
 .dnd-qnav-title{flex:0 0 auto!important;font-size:13px!important;color:#888888!important;margin-right:2px!important;}
-.dnd-qnav a,.dnd-qnav button,.dnd-qnav span:not(.dnd-qnav-title){flex:0 0 auto!important;display:inline-block!important;min-width:38px!important;height:34px!important;line-height:32px!important;text-align:center!important;border:1px solid #d6e0f5!important;border-radius:17px!important;color:#3A6FF7!important;font-size:15px!important;background:#ffffff!important;text-decoration:none!important;}
+.dnd-qnav a,.dnd-qnav button,.dnd-qnav span:not(.dnd-qnav-title),.dnd-qnav li{flex:0 0 auto!important;display:inline-block!important;min-width:38px!important;height:34px!important;line-height:32px!important;text-align:center!important;border:1px solid #d6e0f5!important;border-radius:17px!important;color:#3A6FF7!important;font-size:15px!important;background:#ffffff!important;text-decoration:none!important;list-style:none!important;margin:0!important;padding:0 6px!important;}
+.dnd-qnav li a{display:block!important;color:#3A6FF7!important;text-decoration:none!important;line-height:32px!important;}
 body.dnd-has-qnav{padding-top:52px!important;}
 iframe[id^="ueditor"]{width:100%!important;max-width:100%!important;}
 table{max-width:100%!important;}
@@ -307,7 +308,7 @@ private const val PC_BRIDGE_JS = """(function(){
           fixed = true;
         }
         if (el.offsetWidth > vw + 24 && el.tagName !== 'HTML' && el.tagName !== 'BODY' && el.style) {
-          el.style.setProperty('max-width', '100%', 'important');
+          el.style.setProperty('max-width', 'calc(100% - 8px)', 'important');
         }
       }
       if (fixed && document.body) document.body.classList.add('dnd-has-bar');
@@ -345,7 +346,7 @@ private const val PC_BRIDGE_JS = """(function(){
       if (!d || d.getElementById('dnd-ui-style')) return;
       var st = d.createElement('style');
       st.id = 'dnd-ui-style';
-      st.textContent = '.dnd-qnav{position:fixed!important;top:0!important;left:0!important;right:0!important;z-index:2147483000!important;display:flex!important;gap:6px!important;align-items:center!important;padding:6px 10px!important;background:#ffffff!important;border-bottom:1px solid #eeeeee!important;overflow-x:auto!important;box-sizing:border-box!important}.dnd-qnav-title{flex:0 0 auto!important;font-size:13px!important;color:#888888!important}.dnd-qnav a,.dnd-qnav button,.dnd-qnav span:not(.dnd-qnav-title){flex:0 0 auto!important;display:inline-block!important;min-width:38px!important;height:34px!important;line-height:32px!important;text-align:center!important;border:1px solid #d6e0f5!important;border-radius:17px!important;color:#3A6FF7!important;font-size:15px!important;background:#ffffff!important;text-decoration:none!important}body.dnd-has-qnav{padding-top:52px!important}.dnd-submit{position:fixed!important;right:20px!important;bottom:36px!important;z-index:2147483000!important;min-width:88px!important;height:46px!important;line-height:46px!important;text-align:center!important;border-radius:23px!important;background:linear-gradient(90deg,#5B8DFF,#4A6BFF)!important;color:#ffffff!important;font-size:17px!important;box-shadow:0 4px 12px rgba(58,111,247,0.35)!important;cursor:pointer!important;';
+      st.textContent = '.dnd-qnav{position:fixed!important;top:0!important;left:0!important;right:0!important;z-index:2147483000!important;display:flex!important;gap:6px!important;align-items:center!important;padding:6px 10px!important;background:#ffffff!important;border-bottom:1px solid #eeeeee!important;overflow-x:auto!important;box-sizing:border-box!important}.dnd-qnav-title{flex:0 0 auto!important;font-size:13px!important;color:#888888!important}.dnd-qnav a,.dnd-qnav button,.dnd-qnav span:not(.dnd-qnav-title),.dnd-qnav li{flex:0 0 auto!important;display:inline-block!important;min-width:38px!important;height:34px!important;line-height:32px!important;text-align:center!important;border:1px solid #d6e0f5!important;border-radius:17px!important;color:#3A6FF7!important;font-size:15px!important;background:#ffffff!important;text-decoration:none!important;list-style:none!important;margin:0!important;padding:0 6px!important}.dnd-qnav li a{display:block!important;color:#3A6FF7!important;text-decoration:none!important;line-height:32px!important}body.dnd-has-qnav{padding-top:52px!important}.dnd-submit{position:fixed!important;right:20px!important;bottom:36px!important;z-index:2147483000!important;min-width:88px!important;height:46px!important;line-height:46px!important;text-align:center!important;border-radius:23px!important;background:linear-gradient(90deg,#5B8DFF,#4A6BFF)!important;color:#ffffff!important;font-size:17px!important;box-shadow:0 4px 12px rgba(58,111,247,0.35)!important;cursor:pointer!important;';
       (d.head || d.documentElement).appendChild(st);
     } catch(e){}
   };
@@ -365,14 +366,13 @@ private const val PC_BRIDGE_JS = """(function(){
           if (!kids || kids.length < 2 || kids.length > 30) continue;
           var cnt = 0;
           for (var j = 0; j < kids.length; j++) {
-            var c = kids[j];
-            var t = String(c.textContent || '').replace(/\s+/g, '');
-            if (!/^\d{1,3}$/.test(t)) continue;
-            var isNav = c.tagName === 'A' || c.tagName === 'BUTTON' ||
-              (c.getAttribute && (c.getAttribute('onclick') || c.getAttribute('href')));
-            if (isNav) cnt++;
+            if (/^\d{1,3}$/.test(String(kids[j].textContent || '').replace(/\s+/g, ''))) cnt++;
           }
-          if (cnt >= 2 && cnt > bestCount) { best = el; bestCount = cnt; }
+          if (cnt < 2) continue;
+          var cls = String(el.className || '') + ' ' + String(el.id || '');
+          var looksNav = /number|nav|sheet|topic|question/i.test(cls);
+          if (!looksNav && !(el.querySelector('a') || el.querySelector('button'))) continue;
+          if (cnt > bestCount) { best = el; bestCount = cnt; }
         }
         if (!best) continue;
         D.injectDocStyle(d);
@@ -426,8 +426,12 @@ private const val PC_BRIDGE_JS = """(function(){
           var e = cands[i];
           var t = String(e.textContent || e.value || '').replace(/\s+/g, '');
           var oc = (e.getAttribute && e.getAttribute('onclick')) || '';
-          if (oc.indexOf('btnBlueSubmit') >= 0 || oc.indexOf('submit') >= 0 || t === '提交' || t === '提交作业') {
-            if (e.offsetWidth > 0 && e.offsetHeight > 0 && e.offsetHeight < 80) { el = e; break; }
+          var cls = String(e.className || '') + '#' + String(e.id || '');
+          var looksSubmit = oc.indexOf('btnBlueSubmit') >= 0 || oc.indexOf('submit') >= 0 ||
+            /completeBtn|submitBtn|btnSubmit|btnSubmitWork/i.test(cls) ||
+            t === '提交' || t === '提交作业' || t === '交卷';
+          if (looksSubmit && (e.tagName === 'A' || e.tagName === 'BUTTON' || e.tagName === 'INPUT' || oc)) {
+            el = e; break;
           }
         }
         if (!el) continue;

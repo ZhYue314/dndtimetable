@@ -1394,8 +1394,23 @@ fun HomeworkScreen(
         if (refreshList) refresh()
     }
 
-    /** 给电脑版作答页注入「手机布局 + 桥脚本」，注入完成（页面已有布局样式）后回调 onReady。 */
-    fun injectPcPage(view: WebView, onReady: (() -> Unit)? = null) {
+    /** 轮询新前端是否已回填完答案（编辑器就绪），再回调 onReady 显示页面。 */
+    fun pollDndReady(view: WebView, n: Int, onReady: (() -> Unit)?) {
+        if (!detailMode) return
+        val probe = "(function(){try{return !!(window.__dndBridge&&window.__dndBridge.isReady&&window.__dndBridge.isReady());}catch(e){return false;}})()"
+        view.evaluateJavascript(probe) { raw ->
+            val ok = raw?.trim()?.trim('"') == "true"
+            if (ok || n >= 24) {
+                AppLog.a("作业 新前端就绪 n=$n ok=$ok")
+                onReady?.invoke()
+            } else {
+                view.postDelayed({ runCatching { pollDndReady(view, n + 1, onReady) } }, 120)
+            }
+        }
+    }
+
+    /** 旧版兜底：电脑版页面 + 手机布局重排（只读预览页/结构不匹配时使用）。 */
+    fun injectLegacyPcPage(view: WebView, onReady: (() -> Unit)? = null) {
         val dark = if (darkTheme) "true" else "false"
         val js = PC_BRIDGE_JS +
             "\ntry { window.__dndDark = " + dark + "; document.documentElement.classList.toggle('dnd-dark', " + dark + "); } catch(e){}" +
@@ -1405,6 +1420,50 @@ fun HomeworkScreen(
         view.evaluateJavascript(js) { raw ->
             AppLog.a("作业 PC 手机布局已注入 ready=${raw?.trim()}")
             onReady?.invoke()
+        }
+    }
+
+    /**
+     * 给作答页注入全新手机前端：
+     * 1. 先注入自写样式（assets/homework/dnd.css，只作用于 #dnd-app，与电脑版页面样式互不影响）；
+     * 2. 再注入自写脚本（assets/homework/dnd.js）：读页面数据 → 重新渲染一套手机 UI →
+     *    作答内容同步回页面自己的 UEditor / 隐藏 input，提交与保存仍调用页面自己的函数；
+     * 3. 页面结构不匹配（如只读预览页）时回退到旧版「电脑版页面 + 手机布局」方案。
+     */
+    fun injectPcPage(view: WebView, onReady: (() -> Unit)? = null) {
+        val dark = if (darkTheme) "true" else "false"
+        val css = runCatching {
+            context.assets.open("homework/dnd.css").bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+        val js = runCatching {
+            context.assets.open("homework/dnd.js").bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+        if (css.isBlank() || js.isBlank()) {
+            AppLog.w("dndtimetable", "作业 新前端资源缺失，回退旧布局")
+            injectLegacyPcPage(view, onReady)
+            return
+        }
+        // viewport + 样式（样式只会在 html.dnd-ps 下生效）
+        val bootstrap = "(function(){try{" +
+            "var m=document.querySelector('meta[name=\"viewport\"]');" +
+            "if(!m){m=document.createElement('meta');m.setAttribute('name','viewport');" +
+            "(document.head||document.documentElement).appendChild(m);}" +
+            "m.setAttribute('content','width=device-width, initial-scale=1');" +
+            "var st=document.getElementById('dnd-ps-css');" +
+            "if(!st){st=document.createElement('style');st.id='dnd-ps-css';st.textContent=" +
+            JSONObject.quote(css) + ";(document.head||document.documentElement).appendChild(st);}" +
+            "return true;}catch(e){return false;}})()"
+        view.evaluateJavascript(bootstrap, null)
+        val bootJs = js + "\n;(function(){try{return !!(window.__dndBridge&&window.__dndBridge.boot({dark:" +
+            dark + "}));}catch(e){return false;}})()"
+        view.evaluateJavascript(bootJs) { raw ->
+            val ok = raw?.trim()?.trim('"') == "true"
+            AppLog.a("作业 新前端注入 ok=$ok")
+            if (!ok) {
+                injectLegacyPcPage(view, onReady)
+                return@evaluateJavascript
+            }
+            pollDndReady(view, 0, onReady)
         }
     }
 
@@ -1543,6 +1602,14 @@ fun HomeworkScreen(
     }
 
     BackHandler(enabled = detailMode && !exitPrompt) { detailBack() }
+
+    // 深浅色切换：同步给网页前端（新前端 / 旧兜底都实现 theme）
+    LaunchedEffect(darkTheme) {
+        val wv = webRef ?: return@LaunchedEffect
+        val js = "try{if(window.__dndBridge&&window.__dndBridge.theme)window.__dndBridge.theme(" +
+            (if (darkTheme) "true" else "false") + ");}catch(e){}"
+        runCatching { wv.evaluateJavascript(js, null) }
+    }
 
     fun toggleGroup(name: String) {
         expanded = if (name in expanded) expanded - name else expanded + name

@@ -1,0 +1,845 @@
+/* ============ 作业作答页 · 全新前端（与电脑版页面完全独立的一套 UI） ============ */
+/* 主题变量：浅色 / 深色（由 App 传 window.__dndDark 决定挂 .dnd-dark） */
+
+html.dnd-ps{
+  --dnd-bg:#f2f3f5;
+  --dnd-card:#ffffff;
+  --dnd-card2:#f6f7f9;
+  --dnd-text:#16181d;
+  --dnd-text2:#787f8a;
+  --dnd-text3:#a3a9b3;
+  --dnd-line:#e8eaef;
+  --dnd-line2:#dfe2e8;
+  --dnd-brand:#3b6ef6;
+  --dnd-brand2:#5b86ff;
+  --dnd-brand-weak:#eaf0ff;
+  --dnd-ok:#12a150;
+  --dnd-warn:#e6a23c;
+  --dnd-err:#e5484d;
+  --dnd-shadow:0 4px 16px rgba(17,24,39,.05);
+  --dnd-shadow2:0 8px 24px rgba(17,24,39,.10);
+}
+
+html.dnd-ps.dnd-dark{
+  --dnd-bg:#0e0f11;
+  --dnd-card:#17191c;
+  --dnd-card2:#1e2125;
+  --dnd-text:#e9eaee;
+  --dnd-text2:#969da8;
+  --dnd-text3:#6d7480;
+  --dnd-line:#26292f;
+  --dnd-line2:#33373e;
+  --dnd-brand:#5b86ff;
+  --dnd-brand2:#82a4ff;
+  --dnd-brand-weak:#1b2740;
+  --dnd-ok:#34c47c;
+  --dnd-warn:#e6a23c;
+  --dnd-err:#f0605f;
+  --dnd-shadow:0 4px 16px rgba(0,0,0,.35);
+  --dnd-shadow2:0 8px 24px rgba(0,0,0,.5);
+}
+
+/* ---------- 页面底座 ---------- */
+
+html.dnd-ps, html.dnd-ps body{
+  margin:0!important;
+  padding:0!important;
+  width:100%!important;
+  max-width:100%!important;
+  overflow-x:hidden!important;
+  background:var(--dnd-bg)!important;
+  color:var(--dnd-text)!important;
+  -webkit-text-size-adjust:100%!important;
+  -webkit-tap-highlight-color:transparent!important;
+  font-family:-apple-system,BlinkMacSystemFont,"HarmonyOS Sans SC","PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif!important;
+}
+
+html.dnd-ps body{ overflow-y:auto!important; }
+
+/* 原电脑版页面：整体隐藏（弹层/提示类保留） */
+
+html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps #ariaHtmlEnd{ display:none!important; }
+
+/* ---------- 容器 ---------- */
+
+#dnd-app{
+  box-sizing:border-box;
+  width:100%;
+  max-width:100%;
+  padding:12px 12px calc(104px + env(safe-area-inset-bottom));
+  color:var(--dnd-text);
+  font-size:16px;
+  line-height:1.6;
+  word-break:break-word;
+}
+
+#dnd-app *, #dnd-app *::before, #dnd-app *::after{ box-sizing:border-box; }
+
+#dnd-app img, #dnd-app video, #dnd-app table{ max-width:100%!important; }
+
+#dnd-app img{ height:auto; border-radius:8px; }
+
+/* ---------- 顶部标题卡 ---------- */
+
+#dnd-app .dnd-hero{
+  background:var(--dnd-card);
+  border-radius:16px;
+  padding:16px;
+  box-shadow:var(--dnd-shadow);
+  margin-bottom:12px;
+}
+
+#dnd-app .dnd-hero-title{
+  margin:0;
+  font-size:20px;
+  line-height:1.45;
+  font-weight:700;
+  color:var(--dnd-text);
+  letter-spacing:.2px;
+}
+
+#dnd-app .dnd-hero-meta{
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  margin-top:12px;
+}
+
+#dnd-app .dnd-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  height:26px;
+  padding:0 10px;
+  border-radius:13px;
+  background:var(--dnd-card2);
+  color:var(--dnd-text2);
+  font-size:12.5px;
+  line-height:1;
+  white-space:nowrap;
+}
+
+#dnd-app .dnd-chip b{ color:var(--dnd-text); font-weight:600; }
+
+#dnd-app .dnd-chip.is-brand{ background:var(--dnd-brand-weak); color:var(--dnd-brand); }
+
+#dnd-app .dnd-chip.is-brand b{ color:var(--dnd-brand); }
+
+/* ---------- 吸顶题号条 ---------- */
+
+#dnd-app .dnd-sticky{
+  position:sticky;
+  top:0;
+  z-index:60;
+  margin:0 -12px 12px;
+  padding:8px 12px 10px;
+  background:color-mix(in srgb, var(--dnd-bg) 88%, transparent);
+  -webkit-backdrop-filter:saturate(160%) blur(12px);
+  backdrop-filter:saturate(160%) blur(12px);
+  border-bottom:1px solid var(--dnd-line);
+}
+
+@supports not (background:color-mix(in srgb,red 50%,blue)){
+  
+#dnd-app .dnd-sticky{ background:var(--dnd-bg); }
+}
+
+#dnd-app .dnd-progress{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:0 2px 8px;
+}
+
+#dnd-app .dnd-progress-text{
+  flex:0 0 auto;
+  font-size:12px;
+  color:var(--dnd-text2);
+  font-variant-numeric:tabular-nums;
+}
+
+#dnd-app .dnd-progress-text b{ color:var(--dnd-brand); font-weight:600; }
+
+#dnd-app .dnd-progress-bar{
+  flex:1 1 auto;
+  height:4px;
+  border-radius:2px;
+  background:var(--dnd-line);
+  overflow:hidden;
+}
+
+#dnd-app .dnd-progress-bar i{
+  display:block;
+  height:100%;
+  width:0;
+  border-radius:2px;
+  background:linear-gradient(90deg,var(--dnd-brand2),var(--dnd-brand));
+  transition:width .25s ease;
+}
+
+#dnd-app .dnd-nav{
+  display:flex;
+  gap:6px;
+  overflow-x:auto;
+  overflow-y:hidden;
+  padding:1px 0 2px;
+  margin:0 -2px;
+  scrollbar-width:none;
+  -webkit-overflow-scrolling:touch;
+}
+
+#dnd-app .dnd-nav::-webkit-scrollbar{ display:none; }
+
+#dnd-app .dnd-nav-item{
+  position:relative;
+  flex:0 0 auto;
+  min-width:34px;
+  height:34px;
+  padding:0 6px;
+  border:1px solid var(--dnd-line2);
+  border-radius:10px;
+  background:var(--dnd-card);
+  color:var(--dnd-text2);
+  font-size:13.5px;
+  font-weight:600;
+  font-variant-numeric:tabular-nums;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  transition:transform .12s ease, background .15s ease, color .15s ease, border-color .15s ease;
+}
+
+#dnd-app .dnd-nav-item:active{ transform:scale(.94); }
+
+#dnd-app .dnd-nav-item.is-done{ border-color:var(--dnd-brand-weak); background:var(--dnd-brand-weak); color:var(--dnd-brand); }
+
+#dnd-app .dnd-nav-item.is-active{ border-color:var(--dnd-brand); background:var(--dnd-brand); color:#fff; }
+
+#dnd-app .dnd-nav-sep{ flex:0 0 auto; width:1px; height:20px; margin:7px 2px; background:var(--dnd-line2); }
+
+/* ---------- 大题分段标题 ---------- */
+
+#dnd-app .dnd-sec{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  margin:20px 2px 10px;
+  font-size:13px;
+  font-weight:600;
+  color:var(--dnd-text2);
+  letter-spacing:.2px;
+}
+
+#dnd-app .dnd-sec::before{
+  content:"";
+  flex:0 0 auto;
+  width:3px;
+  height:13px;
+  border-radius:2px;
+  background:linear-gradient(180deg,var(--dnd-brand2),var(--dnd-brand));
+}
+
+#dnd-app .dnd-sec:first-of-type{ margin-top:4px; }
+
+/* ---------- 题目卡片 ---------- */
+
+#dnd-app .dnd-card{
+  background:var(--dnd-card);
+  border-radius:16px;
+  padding:14px;
+  margin-bottom:12px;
+  box-shadow:var(--dnd-shadow);
+  scroll-margin-top:96px;
+}
+
+#dnd-app .dnd-card.is-focus{
+  box-shadow:0 0 0 2px var(--dnd-brand-weak), var(--dnd-shadow);
+}
+
+#dnd-app .dnd-qhead{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  margin-bottom:10px;
+}
+
+#dnd-app .dnd-no{
+  flex:0 0 auto;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  height:24px;
+  min-width:24px;
+  padding:0 7px;
+  border-radius:8px;
+  background:var(--dnd-brand);
+  color:#fff;
+  font-size:13px;
+  font-weight:700;
+  font-variant-numeric:tabular-nums;
+}
+
+#dnd-app .dnd-tag{
+  flex:0 0 auto;
+  height:24px;
+  padding:0 9px;
+  border-radius:8px;
+  background:var(--dnd-brand-weak);
+  color:var(--dnd-brand);
+  font-size:12px;
+  font-weight:600;
+  display:inline-flex;
+  align-items:center;
+}
+
+#dnd-app .dnd-score{
+  flex:0 0 auto;
+  height:24px;
+  padding:0 9px;
+  border-radius:8px;
+  background:var(--dnd-card2);
+  color:var(--dnd-text2);
+  font-size:12px;
+  display:inline-flex;
+  align-items:center;
+}
+
+#dnd-app .dnd-state{
+  margin-left:auto;
+  flex:0 0 auto;
+  width:22px;
+  height:22px;
+  border-radius:50%;
+  border:1.5px solid var(--dnd-line2);
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  color:transparent;
+  font-size:13px;
+  font-weight:700;
+}
+
+#dnd-app .dnd-card.is-done .dnd-state{
+  border-color:var(--dnd-ok);
+  background:var(--dnd-ok);
+  color:#fff;
+}
+
+/* 题干：保留原页面的富文本内容（图片/表格/公式），只重排版式 */
+
+#dnd-app .dnd-stem{
+  font-size:16px;
+  line-height:1.75;
+  color:var(--dnd-text);
+  overflow-x:auto;
+}
+
+#dnd-app .dnd-stem p{ margin:0 0 6px; }
+
+#dnd-app .dnd-stem p:last-child{ margin-bottom:0; }
+
+#dnd-app .dnd-stem img{ max-width:100%!important; height:auto!important; display:block; margin:8px 0; }
+
+#dnd-app .dnd-stem table{ border-collapse:collapse; max-width:100%; }
+
+#dnd-app .dnd-stem td, #dnd-app .dnd-stem th{ border:1px solid var(--dnd-line2); padding:4px 8px; }
+
+#dnd-app .dnd-stem sub, #dnd-app .dnd-stem sup{ font-size:75%; }
+
+/* ---------- 选择题选项 ---------- */
+
+#dnd-app .dnd-opts{
+  margin-top:12px;
+  display:flex;
+  flex-direction:column;
+  gap:9px;
+}
+
+#dnd-app .dnd-opt{
+  display:flex;
+  align-items:flex-start;
+  gap:10px;
+  width:100%;
+  padding:11px 12px;
+  border:1px solid var(--dnd-line);
+  border-radius:12px;
+  background:var(--dnd-card2);
+  color:var(--dnd-text);
+  font-size:15.5px;
+  line-height:1.6;
+  text-align:left;
+  font-family:inherit;
+  transition:background .15s ease, border-color .15s ease, transform .1s ease;
+  appearance:none;
+  -webkit-appearance:none;
+}
+
+#dnd-app .dnd-opt:active{ transform:scale(.985); }
+
+#dnd-app .dnd-opt .dnd-let{
+  flex:0 0 auto;
+  width:24px;
+  height:24px;
+  border-radius:8px;
+  background:var(--dnd-card);
+  border:1px solid var(--dnd-line2);
+  color:var(--dnd-text2);
+  font-size:13px;
+  font-weight:700;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  margin-top:1px;
+}
+
+#dnd-app .dnd-opt .dnd-otext{ flex:1 1 auto; min-width:0; }
+
+#dnd-app .dnd-opt .dnd-otext p{ margin:0; }
+
+#dnd-app .dnd-opt .dnd-otext img{ max-width:100%!important; height:auto!important; }
+
+#dnd-app .dnd-opt.is-on{
+  border-color:var(--dnd-brand);
+  background:var(--dnd-brand-weak);
+}
+
+#dnd-app .dnd-opt.is-on .dnd-let{
+  background:var(--dnd-brand);
+  border-color:var(--dnd-brand);
+  color:#fff;
+}
+
+#dnd-app .dnd-opt.is-right{ border-color:var(--dnd-ok); background:color-mix(in srgb,var(--dnd-ok) 14%,transparent); }
+
+#dnd-app .dnd-opt.is-right .dnd-let{ background:var(--dnd-ok); border-color:var(--dnd-ok); color:#fff; }
+
+/* ---------- 填空题 ---------- */
+
+#dnd-app .dnd-blanks{
+  margin-top:12px;
+  display:flex;
+  flex-direction:column;
+  gap:9px;
+}
+
+#dnd-app .dnd-blank{
+  display:flex;
+  align-items:center;
+  gap:10px;
+}
+
+#dnd-app .dnd-blank-no{
+  flex:0 0 auto;
+  font-size:12.5px;
+  color:var(--dnd-text2);
+  white-space:nowrap;
+}
+
+#dnd-app .dnd-blank input{
+  flex:1 1 auto;
+  min-width:0;
+  width:100%;
+  height:42px;
+  padding:0 12px;
+  border:1px solid var(--dnd-line);
+  border-radius:11px;
+  background:var(--dnd-card2);
+  color:var(--dnd-text);
+  font-size:15.5px;
+  font-family:inherit;
+  outline:none;
+  transition:border-color .15s ease, background .15s ease;
+}
+
+#dnd-app .dnd-blank input:focus{ border-color:var(--dnd-brand); background:var(--dnd-card); }
+
+/* ---------- 简答题编辑器 ---------- */
+
+#dnd-app .dnd-ed{
+  margin-top:12px;
+  border:1px solid var(--dnd-line);
+  border-radius:13px;
+  background:var(--dnd-card2);
+  overflow:hidden;
+  transition:border-color .15s ease;
+}
+
+#dnd-app .dnd-ed.is-focus{ border-color:var(--dnd-brand); }
+
+#dnd-app .dnd-edbar{
+  display:flex;
+  align-items:center;
+  gap:4px;
+  padding:5px 6px;
+  border-bottom:1px solid var(--dnd-line);
+  background:var(--dnd-card);
+  overflow-x:auto;
+  scrollbar-width:none;
+}
+
+#dnd-app .dnd-edbar::-webkit-scrollbar{ display:none; }
+
+#dnd-app .dnd-edb{
+  flex:0 0 auto;
+  width:34px;
+  height:30px;
+  border:0;
+  border-radius:8px;
+  background:transparent;
+  color:var(--dnd-text2);
+  font-size:15px;
+  font-weight:600;
+  font-family:inherit;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  transition:background .15s ease, color .15s ease;
+}
+
+#dnd-app .dnd-edb:active{ background:var(--dnd-card2); }
+
+#dnd-app .dnd-edb.is-on{ background:var(--dnd-brand-weak); color:var(--dnd-brand); }
+
+#dnd-app .dnd-edb .dnd-ico{ font-size:15px; line-height:1; }
+
+#dnd-app .dnd-eddiv{ flex:0 0 auto; width:1px; height:18px; margin:0 2px; background:var(--dnd-line2); }
+
+#dnd-app .dnd-edcnt{
+  flex:0 0 auto;
+  margin-left:auto;
+  padding:0 6px;
+  font-size:11.5px;
+  color:var(--dnd-text3);
+  font-variant-numeric:tabular-nums;
+}
+
+#dnd-app .dnd-edbody{
+  min-height:132px;
+  max-height:60vh;
+  overflow-y:auto;
+  padding:11px 12px;
+  font-size:16px;
+  line-height:1.75;
+  color:var(--dnd-text);
+  outline:none;
+  -webkit-user-select:text;
+  user-select:text;
+}
+
+#dnd-app .dnd-edbody:empty::before{
+  content:attr(data-ph);
+  color:var(--dnd-text3);
+  pointer-events:none;
+}
+
+#dnd-app .dnd-edbody img{ max-width:100%!important; height:auto!important; border-radius:8px; }
+
+#dnd-app .dnd-edbody p{ margin:0 0 6px; }
+
+#dnd-app .dnd-edbody ul, #dnd-app .dnd-edbody ol{ margin:4px 0; padding-left:22px; }
+
+#dnd-app .dnd-up{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  margin-top:9px;
+  font-size:12.5px;
+  color:var(--dnd-text2);
+}
+
+#dnd-app .dnd-up i{ font-style:normal; }
+
+#dnd-app .dnd-up.is-err{ color:var(--dnd-err); }
+
+/* ---------- 底部悬浮操作 ---------- */
+
+#dnd-app .dnd-fabbar{
+  position:fixed;
+  right:14px;
+  bottom:calc(18px + env(safe-area-inset-bottom));
+  z-index:70;
+  display:flex;
+  align-items:center;
+  gap:10px;
+}
+
+#dnd-app .dnd-fab{
+  border:0;
+  font-family:inherit;
+  height:44px;
+  padding:0 18px;
+  border-radius:22px;
+  font-size:15.5px;
+  font-weight:600;
+  display:flex;
+  align-items:center;
+  gap:6px;
+  transition:transform .12s ease, opacity .15s ease;
+  box-shadow:var(--dnd-shadow2);
+}
+
+#dnd-app .dnd-fab:active{ transform:scale(.95); }
+
+#dnd-app .dnd-fab-save{
+  background:var(--dnd-card);
+  color:var(--dnd-text2);
+  border:1px solid var(--dnd-line2);
+  padding:0 15px;
+  font-weight:500;
+}
+
+#dnd-app .dnd-fab-submit{
+  background:linear-gradient(135deg,var(--dnd-brand2),var(--dnd-brand));
+  color:#fff;
+  letter-spacing:.5px;
+}
+
+#dnd-app .dnd-fab.is-busy{ opacity:.65; pointer-events:none; }
+
+/* ---------- 页面级提示（页面自己弹的 toast/弹层）改造成手机观感 ---------- */
+
+html.dnd-ps .jquery-toast, html.dnd-ps .toast-container, html.dnd-ps #toast-container{ z-index:2147483000!important; }
+
+html.dnd-ps .jquery-toast .toast-content, html.dnd-ps .toast-content{
+  border-radius:12px!important;
+  box-shadow:var(--dnd-shadow2)!important;
+  font-size:15px!important;
+  max-width:80vw!important;
+}
+
+html.dnd-ps .maskDiv{ z-index:2147482000!important; }
+
+html.dnd-ps .maskDiv .popDiv, html.dnd-ps .maskDiv .popSetDiv{
+  width:calc(100vw - 48px)!important;
+  max-width:420px!important;
+  border-radius:16px!important;
+  background:var(--dnd-card)!important;
+  box-shadow:var(--dnd-shadow2)!important;
+  color:var(--dnd-text)!important;
+}
+
+html.dnd-ps .maskDiv .popHead{
+  border-radius:16px 16px 0 0!important;
+  background:var(--dnd-card)!important;
+  color:var(--dnd-text)!important;
+  border-bottom:1px solid var(--dnd-line)!important;
+}
+
+html.dnd-ps .maskDiv .popWord, html.dnd-ps .maskDiv .popBottom, html.dnd-ps .maskDiv .popDiv *{ color:var(--dnd-text)!important; }
+
+html.dnd-ps .maskDiv .popBottom{ border-top:1px solid var(--dnd-line)!important; }
+
+html.dnd-ps .maskDiv .jb_btn, html.dnd-ps .maskDiv .btnBlue{
+  border-radius:10px!important;
+  font-size:15px!important;
+}
+
+html.dnd-ps .maskDiv input[type=text], html.dnd-ps .maskDiv input[type=password]{
+  height:42px!important;
+  border-radius:10px!important;
+  border:1px solid var(--dnd-line2)!important;
+  background:var(--dnd-card2)!important;
+  color:var(--dnd-text)!important;
+  font-size:16px!important;
+  padding:0 12px!important;
+}
+
+html.dnd-ps .maskDiv img{ background:#fff; border-radius:8px; }
+
+/* 滚动条（桌面调试时可见） */
+
+#dnd-app ::-webkit-scrollbar{ width:0; height:0; }
+
+/* ---------- 提交确认弹层（页面级，非 App 弹窗） ---------- */
+
+#dnd-app .dnd-sheet{
+  position:fixed;
+  inset:0;
+  z-index:2147483200;
+  display:flex;
+  align-items:flex-end;
+  justify-content:center;
+}
+
+#dnd-app .dnd-sheet[hidden]{ display:none!important; }
+
+#dnd-app .dnd-sheet-mask{
+  position:absolute;
+  inset:0;
+  background:rgba(0,0,0,.45);
+  -webkit-backdrop-filter:blur(2px);
+  backdrop-filter:blur(2px);
+}
+
+#dnd-app .dnd-sheet-panel{
+  position:relative;
+  width:100%;
+  max-width:520px;
+  background:var(--dnd-card);
+  border-radius:20px 20px 0 0;
+  padding:20px 18px calc(18px + env(safe-area-inset-bottom));
+  box-shadow:var(--dnd-shadow2);
+  animation:dnd-sheet-in .22s ease;
+}
+
+@keyframes dnd-sheet-in{ 
+from{ transform:translateY(24px); opacity:.6 } 
+to{ transform:none; opacity:1 } }
+
+#dnd-app .dnd-sheet-title{
+  font-size:17px;
+  font-weight:700;
+  color:var(--dnd-text);
+  text-align:center;
+  margin-bottom:10px;
+}
+
+#dnd-app .dnd-sheet-text{
+  font-size:14.5px;
+  line-height:1.7;
+  color:var(--dnd-text2);
+  text-align:center;
+  margin-bottom:16px;
+}
+
+#dnd-app .dnd-sheet-text b{ color:var(--dnd-text); font-weight:600; }
+
+#dnd-app .dnd-sheet-ok, #dnd-app .dnd-sheet-cancel{
+  display:block;
+  width:100%;
+  height:48px;
+  border:0;
+  border-radius:14px;
+  font-size:16.5px;
+  font-weight:600;
+  font-family:inherit;
+}
+
+#dnd-app .dnd-sheet-ok{
+  background:linear-gradient(135deg,var(--dnd-brand2),var(--dnd-brand));
+  color:#fff;
+  margin-bottom:10px;
+}
+
+#dnd-app .dnd-sheet-cancel{
+  background:var(--dnd-card2);
+  color:var(--dnd-text2);
+}
+
+/* ---------- 未支持题型兜底 ---------- */
+
+#dnd-app .dnd-unknown{
+  margin-top:12px;
+  padding:14px;
+  border:1px dashed var(--dnd-line2);
+  border-radius:12px;
+  color:var(--dnd-text2);
+  font-size:14px;
+  text-align:center;
+}
+
+#dnd-app .dnd-unknown p{ margin:0 0 10px; }
+
+#dnd-app .dnd-alt{
+  height:38px;
+  padding:0 16px;
+  border:1px solid var(--dnd-brand);
+  border-radius:10px;
+  background:var(--dnd-brand-weak);
+  color:var(--dnd-brand);
+  font-size:14px;
+  font-weight:600;
+  font-family:inherit;
+}
+
+/* ---------- “退回原页面”模式 ---------- */
+
+html.dnd-original #dnd-app{ display:none!important; }
+
+html.dnd-original #fanyaMarking, html.dnd-original .subNav, html.dnd-original .het40{ display:block!important; }
+
+.dnd-origbar{
+  position:fixed;
+  right:14px;
+  bottom:calc(18px + env(safe-area-inset-bottom));
+  z-index:2147483400;
+  height:42px;
+  padding:0 18px;
+  border-radius:21px;
+  background:var(--dnd-brand);
+  color:#fff;
+  font-size:15px;
+  font-weight:600;
+  display:flex;
+  align-items:center;
+  box-shadow:var(--dnd-shadow2);
+}
+
+.dnd-origbar[hidden]{ display:none!important; }
+
+#dnd-app .dnd-edb.is-wide{ width:auto; padding:0 10px; font-size:13px; }
+/* ---------- 元素重置（避免被电脑版页面自身的全局样式影响） ---------- */
+
+#dnd-app button{
+  -webkit-appearance:none;
+  appearance:none;
+  border:0;
+  margin:0;
+  padding:0;
+  background:none;
+  font:inherit;
+  color:inherit;
+  text-align:inherit;
+  line-height:inherit;
+  cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+}
+
+#dnd-app input{
+  -webkit-appearance:none;
+  appearance:none;
+  font:inherit;
+  margin:0;
+}
+
+#dnd-app a{ color:inherit; text-decoration:none; }
+
+#dnd-app p{ margin:0; }
+
+html.dnd-ps{ height:auto!important; }
+
+html.dnd-ps body{ height:auto!important; min-height:100%!important; }
+
+#dnd-app .dnd-stem ul, #dnd-app .dnd-stem ol{ margin:6px 0; padding-left:22px; }
+
+#dnd-app .dnd-stem li{ margin:3px 0; }
+
+html.dnd-ps{ height:auto!important; overflow-y:auto!important; overflow-x:hidden!important; }
+
+html.dnd-ps body{ height:auto!important; min-height:100%!important; overflow:visible!important; }
+/* ---------- 页面内容里的文字颜色统一跟随主题（防止电脑版页面样式把字染黑） ---------- */
+
+#dnd-app .dnd-stem, #dnd-app .dnd-stem *{ color:inherit; }
+
+#dnd-app .dnd-stem a{ color:var(--dnd-brand); }
+
+#dnd-app .dnd-opt .dnd-otext, #dnd-app .dnd-opt .dnd-otext *{ color:inherit; }
+
+#dnd-app .dnd-edbody, #dnd-app .dnd-edbody *{ color:inherit; }
+
+#dnd-app .dnd-unknown, #dnd-app .dnd-unknown *{ color:var(--dnd-text2); }
+
+#dnd-app .dnd-fab-save{ background:var(--dnd-card2); border:1px solid var(--dnd-line2); color:var(--dnd-text2); }
+/* ---------- 关键容器显式给文字颜色（电脑版页面常把 div/p 的 color 直接改成黑色） ---------- */
+
+#dnd-app .dnd-card, #dnd-app .dnd-stem, #dnd-app .dnd-ed, #dnd-app .dnd-edbody, #dnd-app .dnd-opt, #dnd-app .dnd-unknown{ color:var(--dnd-text); }
+
+#dnd-app .dnd-blank input::placeholder{ color:var(--dnd-text3); }
+
+html.dnd-dark #dnd-app .dnd-edb{ color:#c7ccd4; }
+
+html.dnd-dark #dnd-app .dnd-edcnt{ color:#8d949f; }
+
+#dnd-app .dnd-sheet-ok, #dnd-app .dnd-sheet-cancel{ text-align:center; }
+
+#dnd-app .dnd-sheet-title, #dnd-app .dnd-sheet-text{ text-align:center; }

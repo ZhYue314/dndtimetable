@@ -394,19 +394,57 @@ private fun urlBrief(url: String): String = runCatching {
 
 // ---------------- 电脑版数据：HTTP 抓取（带 WebView 同一套 Cookie） ----------------
 
-private class PcHttpResult(val code: Int, val body: String, val finalUrl: String)
-
-private class PcHomeworkResult(
-    val items: List<HomeworkItem>? = null,
-    val loginNeeded: Boolean = false,
-    val error: String? = null
-)
-
-/** 电脑版登录页：登录完成后会跳回 refer（电脑版首页或作答页）。 */
+/** 电脑版登录页地址（登录完成后会跳回 refer）。 */
 private fun pcLoginUrl(refer: String): String {
     val ref = java.net.URLEncoder.encode(refer, "UTF-8")
     return "https://passport2.chaoxing.com/login?refer=" + ref + "&fid=0&newversion=true&_blank=0"
 }
+
+/** 一次 PC HTTP 请求的结果（[antispider] 表示被学习通反爬验证页拦截）。 */
+private class PcHttpResult(
+    val code: Int,
+    val body: String,
+    val finalUrl: String,
+    val antispider: Boolean = false
+)
+
+/** 数据拉取结果：列表 / 需要登录 / 需要人机验证 / 其它错误。 */
+private class PcHomeworkResult(
+    val items: List<HomeworkItem>? = null,
+    val loginNeeded: Boolean = false,
+    val antispider: Boolean = false,
+    val antispiderUrl: String = "",
+    val error: String? = null
+)
+
+/** 单门课的 enc 参数缓存（避免每次都打开课程页，减少请求触发反爬）。 */
+private class PcEncCacheEntry(
+    val cpi: String,
+    val courseEnc: String,
+    val workEnc: String,
+    val shellUrl: String,
+    val at: Long
+)
+
+private class PcWorksCacheEntry(val at: Long, val works: List<PcWork>)
+
+private class PcCourseWorks(
+    val works: List<PcWork>,
+    val antispider: Boolean = false,
+    val antispiderUrl: String = ""
+)
+
+private val pcEncCache = java.util.concurrent.ConcurrentHashMap<String, PcEncCacheEntry>()
+private val pcWorksCache = java.util.concurrent.ConcurrentHashMap<String, PcWorksCacheEntry>()
+private const val PC_ENC_TTL_MS = 10 * 60_000L
+private const val PC_WORKS_TTL_MS = 3 * 60_000L
+private const val PC_COURSE_LIST_POST_URL = "https://mooc1-1.chaoxing.com/visit/courselistdata"
+
+private fun pcCourseKey(course: PcCourse): String = course.courseId + "|" + course.classId
+
+private fun isAntiSpider(code: Int, finalUrl: String, body: String): Boolean =
+    code == 202 || finalUrl.contains("antispiderShowVerify") ||
+        body.contains("antispiderShowVerify") || body.contains("antispider")
 
 /** 用系统 HTTP 请求电脑版页面（Cookie 取 WebView 的 CookieManager，等同浏览器登录态）。 */
 private suspend fun pcHttpGet(
@@ -434,8 +472,9 @@ private suspend fun pcHttpGet(
         val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
         val finalUrl = conn.url.toString()
         runCatching { conn.disconnect() }
-        AppLog.a("作业PC GET ${urlBrief(url)} -> $code len=${body.length} final=${urlBrief(finalUrl)}")
-        PcHttpResult(code, body, finalUrl)
+        val anti = isAntiSpider(code, finalUrl, body)
+        AppLog.a("作业PC GET ${urlBrief(url)} -> $code len=${body.length} final=${urlBrief(finalUrl)} anti=$anti")
+        PcHttpResult(code, body, finalUrl, anti)
     }.onFailure {
         AppLog.w("dndtimetable", "作业PC GET ${urlBrief(url)} 异常 ${it.message?.take(60)}")
     }.getOrNull()
@@ -472,8 +511,9 @@ private suspend fun pcHttpPost(
         val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
         val finalUrl = conn.url.toString()
         runCatching { conn.disconnect() }
-        AppLog.a("作业PC POST ${urlBrief(url)} -> $code len=${body.length} final=${urlBrief(finalUrl)}")
-        PcHttpResult(code, body, finalUrl)
+        val anti = isAntiSpider(code, finalUrl, body)
+        AppLog.a("作业PC POST ${urlBrief(url)} -> $code len=${body.length} final=${urlBrief(finalUrl)} anti=$anti")
+        PcHttpResult(code, body, finalUrl, anti)
     }.onFailure {
         AppLog.w("dndtimetable", "作业PC POST ${urlBrief(url)} 异常 ${it.message?.take(60)}")
     }.getOrNull()
@@ -483,19 +523,22 @@ private suspend fun pcHttpPost(
 private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult = withContext(Dispatchers.IO) {
     var courses: List<PcCourse> = emptyList()
     var loginSeen = false
+    var antiSeen: PcHttpResult? = null
     var lastError: String? = null
     // 主路径：PC 课程列表接口（POST，返回 <li class="course …" courseId/clazzId/personId/enc>）
     val posted = pcHttpPost(
-        "https://mooc1-1.chaoxing.com/visit/courselistdata",
+        PC_COURSE_LIST_POST_URL,
         mapOf(
             "courseType" to "1",
             "courseFolderId" to "0",
             "courseFolderSize" to "-1",
             "digest" to "_all"
-        )
+        ),
+        referer = "https://mooc1.chaoxing.com/"
     )
     if (posted != null) {
-        if (posted.finalUrl.contains("passport2.") || PcHomeworkParser.isLoginPage(posted.body)) {
+        if (posted.antispider) antiSeen = posted
+        else if (posted.finalUrl.contains("passport2.") || PcHomeworkParser.isLoginPage(posted.body)) {
             loginSeen = true
         } else {
             courses = PcHomeworkParser.parseCourseList(posted.body)
@@ -505,7 +548,7 @@ private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult
         }
     }
     // 兜底：GET 课程列表
-    if (courses.isEmpty() && !loginSeen) {
+    if (courses.isEmpty() && !loginSeen && antiSeen == null) {
         val stamp = System.currentTimeMillis()
         val courseUrls = listOf(
             PC_COURSE_LIST_URL.format(stamp),
@@ -513,7 +556,11 @@ private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult
             PC_COURSE_LIST_URL_ALT2.format(stamp)
         )
         for (u in courseUrls) {
-            val r = pcHttpGet(u) ?: continue
+            val r = pcHttpGet(u, referer = "https://mooc1.chaoxing.com/") ?: continue
+            if (r.antispider) {
+                antiSeen = r
+                break
+            }
             if (r.finalUrl.contains("passport2.") || PcHomeworkParser.isLoginPage(r.body)) {
                 loginSeen = true
                 continue
@@ -525,6 +572,13 @@ private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult
             }
             lastError = "课程列表解析为空(code=${r.code} len=${r.body.length})"
         }
+    }
+    if (antiSeen != null) {
+        AppLog.w("dndtimetable", "作业PC 触发人机验证 final=${urlBrief(antiSeen.finalUrl)}")
+        return@withContext PcHomeworkResult(
+            antispider = true,
+            antispiderUrl = antiSeen.finalUrl.ifBlank { "https://mooc1.chaoxing.com/antispiderShowVerify.ac" }
+        )
     }
     if (courses.isEmpty()) {
         // 拿不到课程列表时兜底判断登录态：没有 chaoxing 的 _uid Cookie 就当作需要登录
@@ -562,12 +616,22 @@ private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult
     AppLog.a("作业PC 课程：全部 ${courses.size} 门，抓取 ${picked.size} 门")
     val out = ArrayList<HomeworkItem>()
     var seq = 0
-    for (chunk in picked.chunked(4)) {
+    // 并发降到 2，并在批次间稍作停顿，降低触发反爬的概率
+    for (chunk in picked.chunked(2)) {
         val part = coroutineScope {
             chunk.map { c -> async(Dispatchers.IO) { c to fetchCourseWorks(c) } }.awaitAll()
         }
-        for ((course, works) in part) {
-            for (w in works) {
+        for ((course, result) in part) {
+            if (result.antispider) {
+                AppLog.w("dndtimetable", "作业PC 触发人机验证 final=${urlBrief(result.antispiderUrl)}")
+                return@withContext PcHomeworkResult(
+                    antispider = true,
+                    antispiderUrl = result.antispiderUrl.ifBlank {
+                        "https://mooc1.chaoxing.com/antispiderShowVerify.ac"
+                    }
+                )
+            }
+            for (w in result.works) {
                 out += HomeworkItem(
                     course = course.name,
                     title = w.title,
@@ -579,6 +643,7 @@ private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult
                 )
             }
         }
+        delay(150)
     }
     val items = out.distinctBy { it.key }
     AppLog.a("作业PC 列表：课程 ${picked.size} 门，作业 ${items.size} 项")
@@ -587,82 +652,85 @@ private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult
 
 /**
  * 单门课：先打开课程入口页拿到 cpi + 课程级 enc，再打开老版课程主页取 `workEnc`，
- * 最后用 `stuenc + enc` 组合请求作业列表（新版接口需要这两个参数，逐个组合试）。
+ * 最后请求作业列表（新版接口需要 `stuenc(课程enc) + enc(workEnc)`）。
+ * enc 与作业列表都做短时缓存，减少重复请求。
  */
-private suspend fun fetchCourseWorks(course: PcCourse): List<PcWork> {
-    // 1) 课程入口页：服务端 302 到课程页时，query 里通常带 cpi / enc
-    val entryUrl = "https://mooc1.chaoxing.com/visit/stucoursemiddle?courseid=" + course.courseId +
-        "&clazzid=" + course.classId + "&pageHeader=6&ismooc2=1"
-    val entry = pcHttpGet(entryUrl)
-    if (entry != null && PcHomeworkParser.isLoginPage(entry.body)) return emptyList()
-    var cpi = course.cpi.ifBlank { queryParam(entry?.finalUrl, "cpi").orEmpty() }
-    var courseEnc = course.enc.ifBlank { queryParam(entry?.finalUrl, "enc").orEmpty() }
-    // 2) 老版课程主页（带 cpi/enc 才会渲染老版；里面有 workEnc 隐藏域）
-    var shell: PcHttpResult? = null
-    if (cpi.isNotBlank() && courseEnc.isNotBlank()) {
-        val shellUrl = "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=" + course.courseId +
-            "&clazzid=" + course.classId + "&cpi=" + cpi + "&enc=" + courseEnc +
-            "&t=" + System.currentTimeMillis() + "&pageHeader=6&v=0&hideHead=0"
-        shell = pcHttpGet(shellUrl, referer = entry?.finalUrl)
-        if (shell != null && PcHomeworkParser.isLoginPage(shell.body)) shell = null
+private suspend fun fetchCourseWorks(course: PcCourse): PcCourseWorks {
+    val key = pcCourseKey(course)
+    pcWorksCache[key]?.let {
+        if (System.currentTimeMillis() - it.at < PC_WORKS_TTL_MS) return PcCourseWorks(it.works)
     }
-    val pages = (shell?.body.orEmpty() + "\n" + entry?.body.orEmpty())
-    val hidden = PcHomeworkParser.parseHiddenInputs(pages)
-    cpi = cpi.ifBlank { hidden["cpi"].orEmpty() }
-    courseEnc = courseEnc.ifBlank { hidden["enc"].orEmpty() }
-    val workEnc = hidden["workEnc"]?.takeIf { it.isNotBlank() }
-        ?: Regex("""(?:id|name)="workEnc"[^>]*value="([^"]+)"""", RegexOption.IGNORE_CASE)
-            .find(pages)?.groupValues?.get(1)
-        ?: Regex("""value="([^"]+)"[^>]*(?:id|name)="workEnc"""", RegexOption.IGNORE_CASE)
-            .find(pages)?.groupValues?.get(1)
-    AppLog.a(
-        "作业PC 课程页 ${course.name.take(12)}: entry=${entry?.code ?: "-"} shell=${shell?.code ?: "-"} " +
-            "cpi=${if (cpi.isBlank()) "无" else "有"} enc=${if (courseEnc.isBlank()) "无" else "有"} " +
-            "workEnc=${if (workEnc.isNullOrBlank()) "无" else "有"} 隐藏域=${hidden.keys.take(10)}"
-    )
-    if (workEnc.isNullOrBlank()) return emptyList()
-    // 3) 作业列表：stuenc/enc 组合逐个试（新版接口需要 stuenc + enc）
-    val combos = listOf(
-        "stuenc=课程enc&enc=workEnc" to (courseEnc to workEnc),
-        "stuenc=workEnc&enc=workEnc" to (workEnc to workEnc),
-        "stuenc=课程enc&enc=课程enc" to (courseEnc to courseEnc),
-        "仅enc=workEnc" to ("" to workEnc)
-    )
+    val now = System.currentTimeMillis()
+    var encEntry = pcEncCache[key]?.takeIf { now - it.at < PC_ENC_TTL_MS }
+    if (encEntry == null) {
+        var cpi = course.cpi
+        var courseEnc = course.enc
+        var shellUrl = ""
+        var shellBody = ""
+        if (cpi.isBlank() || courseEnc.isBlank()) {
+            val entryUrl = "https://mooc1.chaoxing.com/visit/stucoursemiddle?courseid=" + course.courseId +
+                "&clazzid=" + course.classId + "&pageHeader=6&ismooc2=1"
+            val entry = pcHttpGet(entryUrl, referer = PC_COURSE_LIST_POST_URL) ?: return PcCourseWorks(emptyList())
+            if (entry.antispider) return PcCourseWorks(emptyList(), true, entry.finalUrl)
+            if (PcHomeworkParser.isLoginPage(entry.body)) return PcCourseWorks(emptyList())
+            cpi = cpi.ifBlank { queryParam(entry.finalUrl, "cpi").orEmpty() }
+            courseEnc = courseEnc.ifBlank { queryParam(entry.finalUrl, "enc").orEmpty() }
+            shellUrl = entry.finalUrl
+            shellBody = entry.body
+        }
+        if (cpi.isBlank() || courseEnc.isBlank()) return PcCourseWorks(emptyList())
+        val shell = pcHttpGet(
+            "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=" + course.courseId +
+                "&clazzid=" + course.classId + "&cpi=" + cpi + "&enc=" + courseEnc +
+                "&t=" + System.currentTimeMillis() + "&pageHeader=6&v=0&hideHead=0",
+            referer = shellUrl.ifBlank { PC_COURSE_LIST_POST_URL }
+        )
+        if (shell != null) {
+            if (shell.antispider) return PcCourseWorks(emptyList(), true, shell.finalUrl)
+            shellBody += "\n" + shell.body
+            if (shellUrl.isBlank()) shellUrl = shell.finalUrl
+        }
+        val hidden = PcHomeworkParser.parseHiddenInputs(shellBody)
+        cpi = cpi.ifBlank { hidden["cpi"].orEmpty() }
+        courseEnc = courseEnc.ifBlank { hidden["enc"].orEmpty() }
+        val workEnc = hidden["workEnc"]?.takeIf { it.isNotBlank() }
+            ?: Regex("""(?:id|name)="workEnc"[^>]*value="([^"]+)"""", RegexOption.IGNORE_CASE)
+                .find(shellBody)?.groupValues?.get(1)
+            ?: Regex("""value="([^"]+)"[^>]*(?:id|name)="workEnc"""", RegexOption.IGNORE_CASE)
+                .find(shellBody)?.groupValues?.get(1)
+        AppLog.a(
+            "作业PC 课程页 ${course.name.take(12)}: cpi=${if (cpi.isBlank()) "无" else "有"} " +
+                "enc=${if (courseEnc.isBlank()) "无" else "有"} " +
+                "workEnc=${if (workEnc.isNullOrBlank()) "无" else "有"} 隐藏域=${hidden.keys.take(10)}"
+        )
+        if (workEnc.isNullOrBlank()) return PcCourseWorks(emptyList())
+        encEntry = PcEncCacheEntry(cpi, courseEnc, workEnc, shellUrl, now)
+        pcEncCache[key] = encEntry
+    }
+    // 作业列表：先按已验证可用的组合请求一次；失败再换一条备用路径（不再逐个试 8 种组合）
     val paths = listOf(
         "https://mooc1.chaoxing.com/mooc2/work/list",
         "https://mooc1.chaoxing.com/mooc-ans/mooc2/work/list"
     )
     for (path in paths) {
-        for ((label, pair) in combos) {
-            val (stu, encValue) = pair
-            val q = StringBuilder("courseId=").append(course.courseId).append("&classId=").append(course.classId)
-            if (cpi.isNotBlank()) q.append("&cpi=").append(cpi)
-            q.append("&ut=s")
-            if (stu.isNotBlank()) q.append("&stuenc=").append(java.net.URLEncoder.encode(stu, "UTF-8"))
-            if (encValue.isNotBlank()) q.append("&enc=").append(java.net.URLEncoder.encode(encValue, "UTF-8"))
-            val r = pcHttpGet(path + "?" + q, referer = shell?.finalUrl ?: entry?.finalUrl, xhr = true) ?: continue
-            val hasWork = r.body.contains("work/task")
-            AppLog.a("作业PC 作业列表 ${urlBrief(path)} [$label] -> ${r.code} len=${r.body.length} hasWork=$hasWork")
-            if (r.code in 200..299) {
-                if (hasWork) return PcHomeworkParser.parseWorkList(r.body)
-                // 200 且是正常空列表/无作业页：说明这门课确实没有作业，不必再试其它 enc 组合
-                if (!PcHomeworkParser.isLoginPage(r.body) &&
-                    (r.body.contains("暂无") || r.body.contains("没有作业") || r.body.contains("<ul"))
-                ) return emptyList()
-            }
+        val q = StringBuilder("courseId=").append(course.courseId).append("&classId=").append(course.classId)
+        if (encEntry.cpi.isNotBlank()) q.append("&cpi=").append(encEntry.cpi)
+        q.append("&ut=s")
+        q.append("&stuenc=").append(java.net.URLEncoder.encode(encEntry.courseEnc, "UTF-8"))
+        q.append("&enc=").append(java.net.URLEncoder.encode(encEntry.workEnc, "UTF-8"))
+        val r = pcHttpGet(path + "?" + q, referer = encEntry.shellUrl, xhr = true) ?: continue
+        if (r.antispider) {
+            AppLog.w("dndtimetable", "作业PC 作业列表触发人机验证 ${urlBrief(r.finalUrl)}")
+            return PcCourseWorks(emptyList(), true, r.finalUrl)
+        }
+        if (r.code in 200..299) {
+            val works = if (r.body.contains("work/task")) PcHomeworkParser.parseWorkList(r.body) else emptyList()
+            AppLog.a("作业PC 作业列表 ${urlBrief(path)} -> ${r.code} 作业 ${works.size} 项")
+            pcWorksCache[key] = PcWorksCacheEntry(System.currentTimeMillis(), works)
+            return PcCourseWorks(works)
         }
     }
-    return emptyList()
-}
-
-/** 相对地址补全成 chaoxing 绝对地址（`//host/x` → `https://host/x`，`/x` → `https://mooc1.chaoxing.com/x`）。 */
-private fun absoluteChaoxingUrl(url: String): String {
-    val u = url.trim()
-    return when {
-        u.startsWith("//") -> "https:" + u
-        u.startsWith("/") -> "https://mooc1.chaoxing.com" + u
-        else -> u
-    }
+    return PcCourseWorks(emptyList())
 }
 
 // ---------------- 详情页选文件：系统选择器（页面自己的 <input type=file> 用） ----------------
@@ -831,6 +899,9 @@ fun HomeworkScreen(
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
     var loginNeeded by remember { mutableStateOf(false) }
+    // 学习通反爬人机验证（antispiderShowVerify）：在页面里让用户完成验证后自动重试
+    var verificationNeeded by remember { mutableStateOf(false) }
+    var verificationUrl by remember { mutableStateOf("") }
     var loadFailed by remember { mutableStateOf(false) }
     var webRef by remember { mutableStateOf<WebView?>(null) }
     var showLogoutDialog by remember { mutableStateOf(false) }
@@ -949,7 +1020,16 @@ fun HomeworkScreen(
         wv.loadUrl(pcLoginUrl(PC_HOME_URL))
     }
 
-    /** 拉取电脑版作业列表（PC 接口；失败区分「需要登录 / 网络或页面异常」）。 */
+    /** 打开反爬人机验证页（用户在页面里完成验证后会自动重试拉取）。 */
+    fun openVerification() {
+        val wv = webRef ?: return
+        if (wv.url.orEmpty().contains("antispider")) return
+        AppLog.a("作业 打开安全验证页")
+        wv.settings.userAgentString = PC_UA
+        wv.loadUrl(verificationUrl.ifBlank { "https://mooc1.chaoxing.com/antispiderShowVerify.ac" })
+    }
+
+    /** 拉取电脑版作业列表（PC 接口；失败区分「需要登录 / 需要人机验证 / 网络或页面异常」）。 */
     fun refresh(notify: Boolean = false) {
         if (refreshing) return
         refreshing = true
@@ -979,6 +1059,7 @@ fun HomeworkScreen(
                 result.loginNeeded -> {
                     loading = false
                     loginNeeded = true
+                    verificationNeeded = false
                     loadFailed = false
                     manualRefresh = false
                     AppLog.a("作业 需要登录")
@@ -989,6 +1070,18 @@ fun HomeworkScreen(
                     } else {
                         toast("登录后仍无法读取作业，请稍后重试")
                     }
+                }
+                result.antispider -> {
+                    loading = false
+                    loadFailed = false
+                    loginNeeded = false
+                    verificationNeeded = true
+                    verificationUrl = result.antispiderUrl.ifBlank {
+                        "https://mooc1.chaoxing.com/antispiderShowVerify.ac"
+                    }
+                    manualRefresh = false
+                    AppLog.a("作业 需要安全验证")
+                    openVerification()
                 }
                 else -> {
                     loading = false
@@ -1016,6 +1109,7 @@ fun HomeworkScreen(
                 fetchedAt = 0L
                 loading = false
                 loginNeeded = true
+                verificationNeeded = false
                 loadFailed = false
                 webRef?.settings?.userAgentString = PC_UA
                 openLogin()
@@ -1186,6 +1280,13 @@ fun HomeworkScreen(
         if (!detailMode) openLogin()
     }
 
+    // 需要人机验证时：把 WebView 切到 antispider 验证页（验证完成后自动重试拉取）
+    LaunchedEffect(verificationNeeded, webRef) {
+        if (!verificationNeeded) return@LaunchedEffect
+        if (webRef == null) return@LaunchedEffect
+        if (!detailMode) openVerification()
+    }
+
     // 键盘弹出：不改 WebView 高度（避免键盘上方出现一条背景层盖住内容），
     // 只把当前获得焦点的输入框/编辑器滚到屏幕中间（WebView 整体在键盘下方仍保持原有布局）。
     LaunchedEffect(imeBottomPx, detailMode) {
@@ -1314,6 +1415,16 @@ fun HomeworkScreen(
             override fun onPageFinished(view: WebView, url: String) {
                 CookieManager.getInstance().flush()
                 urlHolder.value = url
+                if (verificationNeeded) {
+                    if (url.contains("antispider")) {
+                        AppLog.a("作业 等待安全验证")
+                        return
+                    }
+                    verificationNeeded = false
+                    AppLog.a("作业 安全验证完成，稍后重试拉取")
+                    view.postDelayed({ refresh() }, 1500)
+                    return
+                }
                 if (url.contains("passport2.chaoxing.com") || url.contains("/login")) {
                     loginNeeded = true
                     loading = false
@@ -1495,6 +1606,20 @@ fun HomeworkScreen(
             if (detailLoading) {
                 LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
             }
+        } else if (verificationNeeded) {
+            // 反爬人机验证：只保留一行轻量标题 + 重试按钮，整屏给验证页
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("安全验证", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                IconButton({
+                    verificationNeeded = false
+                    refresh(notify = true)
+                }, Modifier.size(40.dp)) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "重试", tint = MaterialTheme.colorScheme.primary)
+                }
+            }
         } else if (loginNeeded) {
             // 登录态：只保留一行轻量标题（登录页本身自带完整 UI，不再叠「作业」大标题与说明文案）
             Row(
@@ -1510,7 +1635,7 @@ fun HomeworkScreen(
         Box(
             Modifier.weight(1f).fillMaxWidth()
         ) {
-            if (!detailMode && !loginNeeded) {
+            if (!detailMode && !loginNeeded && !verificationNeeded) {
                 HomeworkListBody(
                     header = header,
                     groups = groups,
@@ -1542,7 +1667,7 @@ fun HomeworkScreen(
                     wv.destroy()
                 },
                 modifier = when {
-                    detailMode || loginNeeded -> Modifier.fillMaxSize()
+                    detailMode || loginNeeded || verificationNeeded -> Modifier.fillMaxSize()
                     // 放右下角，避免顶部出现一条 1dp 的 WebView 线
                     else -> Modifier.align(Alignment.BottomStart).size(1.dp)
                 }

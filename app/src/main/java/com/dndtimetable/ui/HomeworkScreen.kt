@@ -25,7 +25,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -82,7 +81,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -222,6 +220,9 @@ header,nav,footer,#header,#footer,.header,.footer,.nav,.navbar,.topbar,.top-bar,
 input,textarea,select{font-size:16px!important;}
 textarea{min-height:120px!important;max-width:100%!important;box-sizing:border-box!important;}
 .edui-editor,.edui-editor-toolbarbox,.edui-editor-iframeholder{width:100%!important;max-width:100%!important;box-sizing:border-box!important;}
+.edui-editor{min-height:300px!important;}
+.edui-editor-iframeholder{height:240px!important;min-height:240px!important;}
+.edui-editor-iframeholder iframe,iframe[id^="ueditor"]{width:100%!important;height:240px!important;min-height:240px!important;}
 .edui-toolbar{overflow-x:auto!important;overflow-y:hidden!important;white-space:nowrap!important;}
 iframe[id^="ueditor"]{width:100%!important;max-width:100%!important;}
 table{max-width:100%!important;}
@@ -310,7 +311,7 @@ private const val PC_BRIDGE_JS = """(function(){
           if (!d.getElementById('dnd-iframe-style')) {
             var st = d.createElement('style');
             st.id = 'dnd-iframe-style';
-            st.textContent = 'html,body{max-width:100%!important;overflow-x:hidden!important}img,video,table{max-width:100%!important;height:auto!important}';
+            st.textContent = 'html,body{max-width:100%!important;overflow-x:hidden!important}body{min-height:200px!important}img,video,table{max-width:100%!important;height:auto!important}';
             (d.head || d.documentElement).appendChild(st);
           }
         } catch(e){}
@@ -818,14 +819,7 @@ fun HomeworkScreen(
     onDetailOpenChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val density = LocalDensity.current
     val imeBottomPx by ImeSettledState.bottomPx
-    // 键盘高度变化用 200ms 过渡：不再「先被键盘盖住、再整块跳上来」
-    val imeBottomDp by animateDpAsState(
-        targetValue = with(density) { imeBottomPx.toDp() },
-        animationSpec = tween(durationMillis = 200),
-        label = "imeBottom"
-    )
     val scope = rememberCoroutineScope()
     val courses by vm.courses.collectAsState()
     val semester by vm.semester.collectAsState()
@@ -1192,6 +1186,19 @@ fun HomeworkScreen(
         if (!detailMode) openLogin()
     }
 
+    // 键盘弹出：不改 WebView 高度（避免键盘上方出现一条背景层盖住内容），
+    // 只把当前获得焦点的输入框/编辑器滚到屏幕中间（WebView 整体在键盘下方仍保持原有布局）。
+    LaunchedEffect(imeBottomPx, detailMode) {
+        if (!detailMode || imeBottomPx <= 0) return@LaunchedEffect
+        val js = "(function(){try{var a=document.activeElement;if(!a)return;" +
+            "if(a.tagName==='IFRAME'){a.scrollIntoView({block:'center'});return;}" +
+            "if(a.scrollIntoView)a.scrollIntoView({block:'center'});}catch(e){}})()"
+        delay(250)
+        runCatching { webRef?.evaluateJavascript(js, null) }
+        delay(350)
+        runCatching { webRef?.evaluateJavascript(js, null) }
+    }
+
     BackHandler(enabled = detailMode && !exitPrompt) { detailBack() }
 
     fun toggleGroup(name: String) {
@@ -1502,7 +1509,6 @@ fun HomeworkScreen(
         }
         Box(
             Modifier.weight(1f).fillMaxWidth()
-                .padding(bottom = imeBottomDp)
         ) {
             if (!detailMode && !loginNeeded) {
                 HomeworkListBody(

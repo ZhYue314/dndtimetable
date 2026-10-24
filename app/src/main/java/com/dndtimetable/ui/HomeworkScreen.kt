@@ -1400,9 +1400,11 @@ fun HomeworkScreen(
     var pcAttemptHost by remember { mutableStateOf(0) }
     var pcFallbackUrl by remember { mutableStateOf("") }
     var pcProbeSeq by remember { mutableStateOf(0) }
-    // 403 降级阶段：0=主域 / 1=备用域 / 2=探测电脑版登录态 / 3=再试主域 / 4=放弃
+    // 403 降级阶段：0/1=主域PC/移动UA；2/3=备用域PC/移动UA；4/6=探测登录态；5/7=登录后重试；9=放弃
     var pcPhase by remember { mutableStateOf(0) }
     var pcLoginToasted by remember { mutableStateOf(false) }
+    // WebView 默认 UA（诊断用：对比「不伪装桌面 UA」时是否还会被 403）
+    var wsDefaultUa by remember { mutableStateOf("") }
     // 只有用户手动点刷新/重试时才提示成功/失败（自动加载不打扰）
     var manualRefresh by remember { mutableStateOf(false) }
 
@@ -1807,20 +1809,112 @@ fun HomeworkScreen(
     /** 主域登录态/模板异常时，在备用域（与移动页同域）重试一次。 */
     fun retryPcAltHost(): Boolean {
         if (pcAttemptHost != 0 || pcFallbackUrl.isBlank()) return false
-        val pcUrl = toPcWorkUrl(pcFallbackUrl, PC_HOST_ALT) ?: return false
+        val altUrl = toPcWorkUrl(pcFallbackUrl, PC_HOST_ALT) ?: return false
         pcAttemptHost = 1
-        pcPhase = 1
+        pcPhase = 2
         pcReady = false
         detailLoading = true
+        webRef?.settings?.userAgentString = PC_UA
         AppLog.a("作业 PC 换备用域重试")
-        webRef?.loadUrl(pcUrl)
+        webRef?.stopLoading()
+        webRef?.loadUrl(altUrl)
         return true
     }
 
-    /** 打开电脑版作答页（先主域，失败再备用域，最后回退手机版）。 */
-    fun openPcWork(mobileUrl: String) {
-        val pcUrl = toPcWorkUrl(mobileUrl, PC_HOST_PRIMARY)
+    /** 按「域名 + UA + 阶段」加载电脑版入口页（403 降级链共用）。 */
+    fun loadPcTask(host: String, ua: String, phase: Int) {
+        if (!pcMode) return
+        val pcUrl = toPcWorkUrl(pcFallbackUrl, host)
         if (pcUrl == null) {
+            fallbackToMobile("电脑版入口不可用")
+            return
+        }
+        pcPhase = phase
+        pcAttemptHost = if (host == PC_HOST_PRIMARY) 0 else 1
+        pcReady = false
+        detailLoading = true
+        AppLog.a("作业 PC 尝试 host=$host phase=$phase ua=${if (ua == PC_UA) "PC" else "MOBILE"}")
+        webRef?.settings?.userAgentString = ua
+        webRef?.stopLoading()
+        webRef?.loadUrl(pcUrl)
+    }
+
+    /** 探测电脑版是否已登录：加载电脑版首页（未登录会在 onPageFinished 的登录分支停住让用户登录）。 */
+    fun loadPcHome(ua: String, phase: Int) {
+        if (!pcMode) return
+        pcPhase = phase
+        pcAttemptHost = 0
+        pcReady = false
+        detailLoading = true
+        AppLog.a("作业 PC 探测登录态 phase=$phase ua=${if (ua == PC_UA) "PC" else "MOBILE"}")
+        webRef?.settings?.userAgentString = ua
+        webRef?.stopLoading()
+        webRef?.loadUrl(PC_HOME_URL)
+    }
+
+    /**
+     * 用原生 HTTP（带同一套 Cookie）对照探测电脑版：区分「服务端拒绝请求」与「WebView 被拦」。
+     * 只记录状态码 / host+path / 错误页摘要，不记录 URL 参数与 Cookie 值。
+     */
+    fun probePcHttp(mobileUrl: String) {
+        val pcUrl = toPcWorkUrl(mobileUrl, PC_HOST_PRIMARY) ?: return
+        val altUrl = toPcWorkUrl(mobileUrl, PC_HOST_ALT) ?: return
+        val defaultUa = wsDefaultUa.ifBlank { HOMEWORK_UA }
+        val cm = CookieManager.getInstance()
+        scope.launch(Dispatchers.IO) {
+            fun probe(name: String, url: String, ua: String, referer: String?) {
+                runCatching {
+                    val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 6000
+                        readTimeout = 6000
+                        instanceFollowRedirects = false
+                        setRequestProperty("User-Agent", ua)
+                        setRequestProperty(
+                            "Accept",
+                            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                        )
+                        val ck = runCatching { cm.getCookie(url) }.getOrNull().orEmpty()
+                        if (ck.isNotBlank()) setRequestProperty("Cookie", ck)
+                        if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
+                    }
+                    val code = conn.responseCode
+                    val loc = conn.getHeaderField("Location").orEmpty()
+                    var raw = ""
+                    if (code >= 400) {
+                        raw = runCatching {
+                            conn.errorStream?.use { ins ->
+                                val b = ByteArray(4096)
+                                val n = ins.read(b)
+                                if (n <= 0) "" else String(b, 0, n, Charsets.UTF_8)
+                            }
+                        }.getOrNull().orEmpty()
+                    }
+                    runCatching { conn.disconnect() }
+                    val text = raw.replace(Regex("<[^>]*>"), " ")
+                        .replace(Regex("https?://[^\\s\"'<>]+"), "[url]")
+                        .replace(Regex("\\s+"), " ").trim().take(100)
+                    val locBrief = if (loc.isBlank()) "" else urlBrief(loc)
+                    AppLog.a("作业 PC HTTP探测 $name = $code loc=$locBrief text=$text")
+                }.onFailure {
+                    AppLog.w("dndtimetable", "作业 PC HTTP探测 $name 异常 ${it.message?.take(40)}")
+                }
+            }
+            probe("主域首页+PCUA", PC_HOME_URL, PC_UA, null)
+            probe("主域首页+移动UA", PC_HOME_URL, HOMEWORK_UA, null)
+            probe("主域首页+默认UA", PC_HOME_URL, defaultUa, null)
+            probe("主域首页+PCUA+Referer", PC_HOME_URL, PC_UA, PC_HOME_URL)
+            probe("主域作业页+PCUA", pcUrl, PC_UA, PC_HOME_URL)
+            probe("主域作业页+移动UA", pcUrl, HOMEWORK_UA, PC_HOME_URL)
+            probe("备用域首页+PCUA", "https://" + PC_HOST_ALT + "/", PC_UA, null)
+            probe("备用域作业页+PCUA", altUrl, PC_UA, "https://" + PC_HOST_ALT + "/")
+            probe("移动列表页+移动UA", HOMEWORK_URL, HOMEWORK_UA, null)
+        }
+    }
+
+    /** 打开电脑版作答页：主域/备用域 × PC/移动 UA 逐级尝试，全失败再探测登录态/回退手机版。 */
+    fun openPcWork(mobileUrl: String) {
+        if (toPcWorkUrl(mobileUrl, PC_HOST_PRIMARY) == null) {
             AppLog.a("作业 PC 转换失败，保留手机版")
             return
         }
@@ -1829,16 +1923,14 @@ fun HomeworkScreen(
         pcPhase = 0
         pcAttemptHost = 0
         pcFallbackUrl = mobileUrl
-        detailLoading = true
-        AppLog.a("作业 PC 打开 host=$PC_HOST_PRIMARY phase=0")
+        AppLog.a("作业 PC 打开")
         logPcCookies("打开")
-        webRef?.settings?.userAgentString = PC_UA
-        webRef?.stopLoading()
-        webRef?.loadUrl(pcUrl)
-        // 兜底：电脑页长时间没就绪就回退手机版，避免卡在加载中
+        probePcHttp(mobileUrl)
+        loadPcTask(PC_HOST_PRIMARY, PC_UA, 0)
+        // 兜底：电脑页长时间没就绪就回退手机版，避免卡在加载中（含用户手动登录时间）
         webRef?.postDelayed({
             if (pcMode && !pcReady && detailLoading) fallbackToMobile("加载超时")
-        }, 15_000)
+        }, 20_000)
     }
 
     /** 入口页/未知页：探针确认是否真的可用；不能用就换域/回退。 */
@@ -1898,6 +1990,7 @@ fun HomeworkScreen(
         setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
+        if (wsDefaultUa.isBlank()) wsDefaultUa = settings.userAgentString.orEmpty()
         settings.userAgentString = HOMEWORK_UA
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
@@ -2049,13 +2142,16 @@ fun HomeworkScreen(
                         hashForced = false
                         view.loadUrl(HOMEWORK_URL)
                     } else if (pcMode) {
-                        if (pcPhase == 2) {
-                            // 电脑版登录态探测页（首页/个人空间）加载完成：说明电脑版已登录，再试入口页
-                            AppLog.a("作业 PC 电脑版已登录 host=" + urlBrief(url))
-                            pcPhase = 3
-                            detailLoading = true
-                            val retry = toPcWorkUrl(pcFallbackUrl, PC_HOST_PRIMARY)
-                            if (retry != null) view.loadUrl(retry) else fallbackToMobile("电脑版入口不可用")
+                        if (pcPhase == 4 || pcPhase == 6) {
+                            // 电脑版登录态探测页（首页/个人空间）加载完成：非作业页 = 已登录，回入口页重试
+                            if (pcPageKind(url) == "other") {
+                                AppLog.a("作业 PC 电脑版已登录 phase=$pcPhase host=" + urlBrief(url))
+                                if (pcPhase == 4) {
+                                    loadPcTask(PC_HOST_PRIMARY, PC_UA, 5)
+                                } else {
+                                    loadPcTask(PC_HOST_PRIMARY, HOMEWORK_UA, 7)
+                                }
+                            }
                             return
                         }
                         // 电脑版作答页：识别页面类型；就绪则注入手机布局，否则换域/回退手机版
@@ -2068,8 +2164,10 @@ fun HomeworkScreen(
                                 injectPcPage(view)
                             }
                             "task" -> view.postDelayed({
-                                // 入口页可能还在 JS 跳转：稍等，仍停在入口页再判定
-                                if (pcMode && !pcReady && pcPageKind(urlHolder.value) == "task") {
+                                // 入口页可能还在 JS 跳转：稍等，仍停在入口页再判定（403 降级链中不重复探测）
+                                if (pcMode && !pcReady && (pcPhase == 0 || pcPhase == 5 || pcPhase == 7) &&
+                                    pcPageKind(urlHolder.value) == "task"
+                                ) {
                                     probePcPage(view, "任务页未跳转")
                                 }
                             }, 2500)
@@ -2128,24 +2226,15 @@ fun HomeworkScreen(
                 )
                 logPcCookies("HTTP${errorResponse.statusCode}")
                 when (pcPhase) {
-                    0 -> {
-                        // 主域被拒（不是未登录：未登录会 302 到登录页）→ 换与移动页同域的备用域
-                        pcPhase = 1
-                        pcAttemptHost = 1
-                        detailLoading = true
-                        AppLog.a("作业 PC 换备用域重试")
-                        toPcWorkUrl(pcFallbackUrl, PC_HOST_ALT)?.let { view.loadUrl(it) }
-                    }
-                    1 -> {
-                        // 主备域都被拒 → 检查电脑版登录态（部分登录态会表现为 403）
-                        pcPhase = 2
-                        detailLoading = true
-                        AppLog.a("作业 PC 主备域都被拒，检查电脑版登录态")
-                        view.loadUrl(PC_HOME_URL)
-                    }
+                    0 -> loadPcTask(PC_HOST_PRIMARY, HOMEWORK_UA, 1)
+                    1 -> loadPcTask(PC_HOST_ALT, PC_UA, 2)
+                    2 -> loadPcTask(PC_HOST_ALT, HOMEWORK_UA, 3)
+                    3 -> loadPcHome(PC_UA, 4)
+                    4 -> loadPcHome(HOMEWORK_UA, 6)
+                    5 -> loadPcTask(PC_HOST_ALT, PC_UA, 7)
                     else -> {
-                        AppLog.a("作业 PC 放弃 phase=$pcPhase HTTP=${errorResponse.statusCode}")
-                        pcPhase = 4
+                        AppLog.a("作业 PC 全部尝试被拒 phase=$pcPhase HTTP=${errorResponse.statusCode}")
+                        pcPhase = 9
                         fallbackToMobile("电脑版 HTTP ${errorResponse.statusCode}")
                     }
                 }

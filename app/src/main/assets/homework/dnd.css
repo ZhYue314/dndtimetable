@@ -16,8 +16,10 @@ html.dnd-ps{
   --dnd-ok:#12a150;
   --dnd-warn:#e6a23c;
   --dnd-err:#e5484d;
-  --dnd-shadow:0 4px 16px rgba(17,24,39,.05);
+  --dnd-shadow:0 1px 2px rgba(17,24,39,.04);
   --dnd-shadow2:0 8px 24px rgba(17,24,39,.10);
+  --dnd-sticky-h:84px;
+  --dnd-bar-bg:rgba(242,243,245,.86);
 }
 
 html.dnd-ps.dnd-dark{
@@ -35,8 +37,9 @@ html.dnd-ps.dnd-dark{
   --dnd-ok:#34c47c;
   --dnd-warn:#e6a23c;
   --dnd-err:#f0605f;
-  --dnd-shadow:0 4px 16px rgba(0,0,0,.35);
+  --dnd-shadow:0 1px 2px rgba(0,0,0,.35);
   --dnd-shadow2:0 8px 24px rgba(0,0,0,.5);
+  --dnd-bar-bg:rgba(14,15,17,.86);
 }
 
 /* ---------- 页面底座 ---------- */
@@ -54,7 +57,7 @@ html.dnd-ps, html.dnd-ps body{
   font-family:-apple-system,BlinkMacSystemFont,"HarmonyOS Sans SC","PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif!important;
 }
 
-html.dnd-ps body{ overflow-y:auto!important; }
+html.dnd-ps body{ overflow-y:auto!important; overscroll-behavior-y:none; }
 
 /* 原电脑版页面：整体隐藏（弹层/提示类保留） */
 
@@ -66,7 +69,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   box-sizing:border-box;
   width:100%;
   max-width:100%;
-  padding:12px 12px calc(104px + env(safe-area-inset-bottom));
+  padding:12px 12px calc(104px + var(--dnd-ime, 0px) + env(safe-area-inset-bottom));
   color:var(--dnd-text);
   font-size:16px;
   line-height:1.6;
@@ -85,7 +88,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   background:var(--dnd-card);
   border-radius:16px;
   padding:16px;
-  box-shadow:var(--dnd-shadow);
+  border:1px solid var(--dnd-line);
   margin-bottom:12px;
 }
 
@@ -111,7 +114,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   gap:5px;
   height:26px;
   padding:0 10px;
-  border-radius:13px;
+  border-radius:8px;
   background:var(--dnd-card2);
   color:var(--dnd-text2);
   font-size:12.5px;
@@ -125,35 +128,40 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
 
 #dnd-app .dnd-chip.is-brand b{ color:var(--dnd-brand); }
 
-/* ---------- 吸顶题号条 ---------- */
+/* ---------- 吸顶题号条（半透明底 + 紧凑高度，M82） ---------- */
 
 #dnd-app .dnd-sticky{
   position:sticky;
   top:0;
   z-index:60;
-  margin:0 -12px 12px;
-  padding:8px 12px 10px;
-  background:color-mix(in srgb, var(--dnd-bg) 88%, transparent);
-  -webkit-backdrop-filter:saturate(160%) blur(12px);
-  backdrop-filter:saturate(160%) blur(12px);
+  margin:0 -12px 8px;
+  padding:6px 12px 7px;
+  background:var(--dnd-bar-bg);
   border-bottom:1px solid var(--dnd-line);
+  transition:background .2s ease;
 }
 
-@supports not (background:color-mix(in srgb,red 50%,blue)){
-  
-#dnd-app .dnd-sticky{ background:var(--dnd-bg); }
+/* 提交确认层打开时：题号条抬到灰罩之上（不被压暗、可一次点击跳去补答） */
+#dnd-app .dnd-sticky.is-submitopen{
+  z-index:2147483500;
+}
+
+/* 展开成多行题号时用不透明底（收起时仍保持半透明，M82/M85） */
+#dnd-app .dnd-sticky.is-navopen{
+  background:var(--dnd-card);
 }
 
 #dnd-app .dnd-progress{
   display:flex;
   align-items:center;
   gap:8px;
-  padding:0 2px 8px;
+  min-height:26px;
+  padding:0 2px 5px;
 }
 
 #dnd-app .dnd-progress-text{
   flex:0 0 auto;
-  font-size:12px;
+  font-size:11.5px;
   color:var(--dnd-text2);
   font-variant-numeric:tabular-nums;
 }
@@ -162,9 +170,9 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
 
 #dnd-app .dnd-progress-bar{
   flex:1 1 auto;
-  height:4px;
+  height:3px;
   border-radius:2px;
-  background:var(--dnd-line);
+  background:var(--dnd-line2);
   overflow:hidden;
 }
 
@@ -177,15 +185,86 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   transition:width .25s ease;
 }
 
+#dnd-app .dnd-navopen{
+  flex:0 0 auto;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:4px;
+  height:26px;
+  min-width:62px;
+  padding:0 10px;
+  border:1px solid var(--dnd-line2);
+  border-radius:8px;
+  background:var(--dnd-card);
+  color:var(--dnd-text2);
+  font-size:12px;
+  font-weight:600;
+  touch-action:manipulation;
+  transition:background .15s ease, color .15s ease;
+}
+
+#dnd-app .dnd-navopen b{
+  font-size:9px;
+  line-height:1;
+  color:var(--dnd-text3);
+  transform:translateY(-1px);
+}
+
+#dnd-app .dnd-navopen:active{ background:var(--dnd-card2); }
+
+#dnd-app .dnd-navopen.is-on{
+  background:var(--dnd-brand-weak);
+  border-color:var(--dnd-brand);
+  color:var(--dnd-brand);
+}
+
+#dnd-app .dnd-navopen b{
+  display:inline-block;
+  transition:transform .22s ease;
+}
+
+#dnd-app .dnd-navopen.is-on b{
+  transform:rotate(180deg) translateY(1px);
+}
+
 #dnd-app .dnd-nav{
   display:flex;
+  flex-wrap:nowrap;
   gap:6px;
+  max-height:32px;
   overflow-x:auto;
   overflow-y:hidden;
-  padding:1px 0 2px;
+  padding:1px 0 1px;
   margin:0 -2px;
   scrollbar-width:none;
+  scroll-behavior:smooth;
   -webkit-overflow-scrolling:touch;
+  transition:max-height .26s ease;
+}
+
+/* 「题号」展开：单行横向 → 多行网格式换行（纯页面内展开，不依赖弹层）
+   注意：这个 WebView 里 CSS 的 vh 单位会解析成 0，展开高度由 JS 以内联 px 写入，这里给 px 兜底 */
+#dnd-app .dnd-sticky.is-navopen .dnd-nav{
+  flex-wrap:wrap;
+  max-height:380px;
+  overflow-x:hidden;
+  overflow-y:auto;
+  padding:2px 0 4px;
+  margin-top:4px;
+  border-top:1px solid var(--dnd-line);
+}
+
+#dnd-app .dnd-sticky.is-navopen .dnd-nav-sep{ display:none; }
+
+/* 多行题号：固定 10 列等宽（3 位数也放得下、一行正好 10 个），字号略降 */
+#dnd-app .dnd-sticky.is-navopen .dnd-nav-item{
+  flex:0 0 calc((100% - 54px) / 10);
+  width:calc((100% - 54px) / 10);
+  min-width:0;
+  height:32px;
+  padding:0 1px;
+  font-size:11.5px;
 }
 
 #dnd-app .dnd-nav::-webkit-scrollbar{ display:none; }
@@ -193,27 +272,28 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
 #dnd-app .dnd-nav-item{
   position:relative;
   flex:0 0 auto;
-  min-width:34px;
-  height:34px;
-  padding:0 6px;
+  min-width:31px;
+  height:30px;
+  padding:0 5px;
   border:1px solid var(--dnd-line2);
-  border-radius:10px;
-  background:var(--dnd-card);
+  border-radius:8px;
+  background:transparent;
   color:var(--dnd-text2);
-  font-size:13.5px;
+  font-size:12.5px;
   font-weight:600;
   font-variant-numeric:tabular-nums;
   display:flex;
   align-items:center;
   justify-content:center;
-  transition:transform .12s ease, background .15s ease, color .15s ease, border-color .15s ease;
+  transition:background .15s ease, color .15s ease, border-color .15s ease;
 }
 
 #dnd-app .dnd-nav-item:active{ transform:scale(.94); }
 
-#dnd-app .dnd-nav-item.is-done{ border-color:var(--dnd-brand-weak); background:var(--dnd-brand-weak); color:var(--dnd-brand); }
+/* 已答 = 实心蓝（“2题”样式）；当前 = 浅蓝底（“1题”样式）；未答 = 透明底只留框线（M81） */
+#dnd-app .dnd-nav-item.is-done{ border-color:var(--dnd-brand); background:var(--dnd-brand); color:#fff; }
 
-#dnd-app .dnd-nav-item.is-active{ border-color:var(--dnd-brand); background:var(--dnd-brand); color:#fff; }
+#dnd-app .dnd-nav-item.is-active{ border-color:var(--dnd-brand); background:var(--dnd-brand-weak); color:var(--dnd-brand); }
 
 #dnd-app .dnd-nav-sep{ flex:0 0 auto; width:1px; height:20px; margin:7px 2px; background:var(--dnd-line2); }
 
@@ -245,15 +325,16 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
 
 #dnd-app .dnd-card{
   background:var(--dnd-card);
+  border:1px solid var(--dnd-line);
   border-radius:16px;
   padding:14px;
   margin-bottom:12px;
-  box-shadow:var(--dnd-shadow);
-  scroll-margin-top:96px;
+  scroll-margin-top:calc(var(--dnd-sticky-h) + 8px);
+  contain:content;
 }
 
 #dnd-app .dnd-card.is-focus{
-  box-shadow:0 0 0 2px var(--dnd-brand-weak), var(--dnd-shadow);
+  box-shadow:0 0 0 2px var(--dnd-brand-weak);
 }
 
 #dnd-app .dnd-qhead{
@@ -369,12 +450,12 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   line-height:1.6;
   text-align:left;
   font-family:inherit;
-  transition:background .15s ease, border-color .15s ease, transform .1s ease;
+  transition:background .15s ease, border-color .15s ease;
   appearance:none;
   -webkit-appearance:none;
 }
 
-#dnd-app .dnd-opt:active{ transform:scale(.985); }
+#dnd-app .dnd-opt:active{ transform:scale(.99); }
 
 #dnd-app .dnd-opt .dnd-let{
   flex:0 0 auto;
@@ -409,7 +490,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   color:#fff;
 }
 
-#dnd-app .dnd-opt.is-right{ border-color:var(--dnd-ok); background:color-mix(in srgb,var(--dnd-ok) 14%,transparent); }
+#dnd-app .dnd-opt.is-right{ border-color:var(--dnd-ok); }
 
 #dnd-app .dnd-opt.is-right .dnd-let{ background:var(--dnd-ok); border-color:var(--dnd-ok); color:#fff; }
 
@@ -453,7 +534,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
 
 #dnd-app .dnd-blank input:focus{ border-color:var(--dnd-brand); background:var(--dnd-card); }
 
-/* ---------- 简答题编辑器 ---------- */
+/* ---------- 简答题编辑器（高度随内容自动增长，不做内部滚动） ---------- */
 
 #dnd-app .dnd-ed{
   margin-top:12px;
@@ -469,7 +550,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
 #dnd-app .dnd-edbar{
   display:flex;
   align-items:center;
-  gap:4px;
+  gap:3px;
   padding:5px 6px;
   border-bottom:1px solid var(--dnd-line);
   background:var(--dnd-card);
@@ -481,7 +562,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
 
 #dnd-app .dnd-edb{
   flex:0 0 auto;
-  width:34px;
+  width:32px;
   height:30px;
   border:0;
   border-radius:8px;
@@ -502,26 +583,31 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
 
 #dnd-app .dnd-edb .dnd-ico{ font-size:15px; line-height:1; }
 
-#dnd-app .dnd-eddiv{ flex:0 0 auto; width:1px; height:18px; margin:0 2px; background:var(--dnd-line2); }
+#dnd-app .dnd-edb.is-wide{ width:auto; padding:0 9px; font-size:13px; }
+
+#dnd-app .dnd-edb.dnd-edmore{ width:30px; }
+
+#dnd-app .dnd-eddiv{ flex:0 0 auto; width:1px; height:18px; margin:0 1px; background:var(--dnd-line2); }
 
 #dnd-app .dnd-edcnt{
   flex:0 0 auto;
   margin-left:auto;
-  padding:0 6px;
+  padding:0 4px 0 6px;
   font-size:11.5px;
   color:var(--dnd-text3);
   font-variant-numeric:tabular-nums;
+  white-space:nowrap;
 }
 
 #dnd-app .dnd-edbody{
   min-height:132px;
-  max-height:60vh;
-  overflow-y:auto;
-  padding:11px 12px;
+  padding:11px 12px 12px;
   font-size:16px;
   line-height:1.75;
   color:var(--dnd-text);
   outline:none;
+  word-break:break-word;
+  overflow-wrap:anywhere;
   -webkit-user-select:text;
   user-select:text;
 }
@@ -532,17 +618,101 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   pointer-events:none;
 }
 
-#dnd-app .dnd-edbody img{ max-width:100%!important; height:auto!important; border-radius:8px; }
+#dnd-app .dnd-edbody img{ max-width:100%!important; height:auto!important; border-radius:8px; display:block; margin:6px 0; }
 
 #dnd-app .dnd-edbody p{ margin:0 0 6px; }
 
+#dnd-app .dnd-edbody p:last-child{ margin-bottom:0; }
+
 #dnd-app .dnd-edbody ul, #dnd-app .dnd-edbody ol{ margin:4px 0; padding-left:22px; }
+
+#dnd-app .dnd-edbody table{ max-width:100%; border-collapse:collapse; margin:8px 0; }
+
+#dnd-app .dnd-edbody td, #dnd-app .dnd-edbody th{ border:1px solid var(--dnd-line2); padding:6px 8px; }
+
+/* ---------- 附件条 ---------- */
+
+#dnd-app .dnd-atts{
+  margin-top:8px;
+  border-top:1px dashed var(--dnd-line2);
+  padding:9px 10px 2px;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+
+#dnd-app .dnd-atts[hidden]{ display:none!important; }
+
+#dnd-app .dnd-atts-title{ font-size:11.5px; color:var(--dnd-text3); letter-spacing:.3px; }
+
+#dnd-app .dnd-attach{
+  display:flex;
+  align-items:center;
+  gap:9px;
+  padding:9px 10px;
+  border:1px solid var(--dnd-line);
+  border-radius:10px;
+  background:var(--dnd-card);
+  transition:background .15s ease;
+}
+
+#dnd-app .dnd-attach:active{ background:var(--dnd-card2); }
+
+#dnd-app .dnd-attach.is-up{ opacity:.72; }
+
+#dnd-app .dnd-attach-ico{
+  flex:0 0 auto;
+  width:30px;
+  height:30px;
+  border-radius:9px;
+  background:var(--dnd-brand-weak);
+  color:var(--dnd-brand);
+  font-size:14px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+}
+
+#dnd-app .dnd-attach-info{ flex:1 1 auto; min-width:0; display:flex; flex-direction:column; }
+
+#dnd-app .dnd-attach-info b{
+  font-size:14px;
+  font-weight:600;
+  color:var(--dnd-text);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+
+#dnd-app .dnd-attach-info i{
+  font-style:normal;
+  font-size:11.5px;
+  color:var(--dnd-text3);
+  margin-top:2px;
+}
+
+#dnd-app .dnd-attach-del{
+  flex:0 0 auto;
+  width:30px;
+  height:30px;
+  border-radius:9px;
+  background:var(--dnd-card2);
+  color:var(--dnd-text3);
+  font-size:16px;
+  line-height:1;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+}
+
+#dnd-app .dnd-attach-del:active{ background:var(--dnd-err); color:#fff; }
 
 #dnd-app .dnd-up{
   display:flex;
   align-items:center;
   gap:8px;
   margin-top:9px;
+  padding:0 2px;
   font-size:12.5px;
   color:var(--dnd-text2);
 }
@@ -550,6 +720,113 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
 #dnd-app .dnd-up i{ font-style:normal; }
 
 #dnd-app .dnd-up.is-err{ color:var(--dnd-err); }
+
+/* ---------- 更多工具条（编辑区内联展开，不用固定弹层） ---------- */
+
+/* 工具条：悬浮在键盘上方（固定定位，不撑高编辑区，M84）
+   M85：整条「随键盘上移」用 transform 平移（不再改 bottom 触发逐帧重排，色块不会再抖动）；
+   底部固定 8px，由 --dnd-ime 决定上移量。 */
+#dnd-app .dnd-toolsrow{
+  position:fixed;
+  left:12px;
+  right:12px;
+  bottom:8px;
+  z-index:90;
+  box-sizing:border-box;
+  padding:8px;
+  background:var(--dnd-card);
+  border:1px solid var(--dnd-line);
+  border-radius:14px;
+  box-shadow:var(--dnd-shadow2);
+  opacity:0;
+  /* 收起态：整条沉到屏幕底边以下 34px（键盘升起时从键盘顶滑出，与答题框让位滚动同速） */
+  transform:translate3d(0, calc(-1 * var(--dnd-ime, 0px) + 34px), 0);
+  pointer-events:none;
+  overflow-y:auto;
+  transition:opacity .2s ease, transform .24s ease;
+}
+
+#dnd-app .dnd-toolsrow[hidden]{ display:none!important; }
+
+#dnd-app .dnd-toolsrow.is-open{
+  opacity:1;
+  transform:translate3d(0, calc(-1 * var(--dnd-ime, 0px)), 0);
+  pointer-events:auto;
+}
+
+#dnd-app .dnd-toolgrid{
+  display:flex;
+  flex-wrap:nowrap;
+  gap:6px;
+  overflow-x:auto;
+  padding-bottom:2px;
+  scrollbar-width:none;
+}
+
+#dnd-app .dnd-toolgrid::-webkit-scrollbar{ display:none; }
+
+#dnd-app .dnd-tool{
+  flex:0 0 auto;
+  width:46px;
+  height:42px;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:1px;
+  border:1px solid var(--dnd-line);
+  border-radius:10px;
+  background:var(--dnd-card2);
+  color:var(--dnd-text);
+  font-family:inherit;
+}
+
+#dnd-app .dnd-tool b{ font-size:13.5px; font-weight:600; line-height:1.1; }
+
+#dnd-app .dnd-tool i{ font-style:normal; font-size:9.5px; color:var(--dnd-text3); white-space:nowrap; }
+
+#dnd-app .dnd-tool:active{ background:var(--dnd-brand-weak); border-color:var(--dnd-brand); }
+
+#dnd-app .dnd-colorrow{
+  display:flex;
+  flex-wrap:nowrap;
+  align-items:center;
+  gap:9px;
+  padding:7px 6px 3px;
+  min-height:34px;
+  overflow-x:auto;
+  scrollbar-width:none;
+}
+
+#dnd-app .dnd-colorrow::-webkit-scrollbar{ display:none; }
+
+#dnd-app .dnd-colorlab{ font-size:11.5px; color:var(--dnd-text3); margin-right:2px; flex:0 0 auto; }
+
+/* 颜色圆点：必须 flex:0 0 定宽 + 固定宽高，否则横向空间紧张时会被 flex 压缩成椭圆，
+   点「黑」实际点到相邻的「红」（M85 用户反馈）。32px 命中区（border-box，含 2px 描边）。
+   整条仍可横向滚动。 */
+#dnd-app .dnd-color{
+  flex:0 0 32px;
+  width:32px;
+  height:32px;
+  min-width:32px;
+  min-height:32px;
+  padding:0;
+  border-radius:50%;
+  border:2px solid var(--dnd-card);
+  box-shadow:0 0 0 1px var(--dnd-line2);
+  transition:transform .12s ease;
+}
+
+#dnd-app .dnd-color:active{ transform:scale(.86); }
+
+/* 最近一次选中的颜色：外圈高亮，明确告诉用户「点到了」（M85） */
+#dnd-app .dnd-color.is-sel{
+  outline:2.5px solid var(--dnd-brand);
+  outline-offset:2px;
+}
+
+/* ---------- 全部题号展开时的收起提示（无独立弹层，直接用吸顶条内的横向题号条换行） ---------- */
 
 /* ---------- 底部悬浮操作 ---------- */
 
@@ -568,7 +845,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   font-family:inherit;
   height:44px;
   padding:0 18px;
-  border-radius:22px;
+  border-radius:12px;
   font-size:15.5px;
   font-weight:600;
   display:flex;
@@ -604,13 +881,48 @@ html.dnd-ps .jquery-toast .toast-content, html.dnd-ps .toast-content{
   border-radius:12px!important;
   box-shadow:var(--dnd-shadow2)!important;
   font-size:15px!important;
-  max-width:80vw!important;
+  max-width:88%!important;
 }
+
+/* 学习通自带的 toolTipBox toast：原样式固定 height:48px / line-height:48px，
+   长提示文字会换行跑到框外（用户反馈“保存成功！完成后请及时提交作业！”溢出） */
+html.dnd-ps .toolTipBox{
+  height:auto!important;
+  min-height:44px!important;
+  line-height:1.55!important;
+  padding:10px 16px!important;
+  border-radius:12px!important;
+  max-width:88%!important;
+  white-space:normal!important;
+  word-break:break-word!important;
+  display:flex!important;
+  align-items:center!important;
+  justify-content:center!important;
+  text-align:left!important;
+  box-sizing:border-box!important;
+  top:50%!important;
+  margin-top:-24px!important;
+}
+
+html.dnd-ps .toolTipBox .popicon,
+html.dnd-ps .toolTipBox .loadicon{
+  flex:0 0 auto;
+  margin-right:8px!important;
+}
+
+html.dnd-ps .toolTipBox .popWord{
+  margin:0!important;
+  font-size:14.5px!important;
+  line-height:1.55!important;
+  white-space:normal!important;
+}
+
+html.dnd-ps .toolTipBox img{ max-width:100%!important; }
 
 html.dnd-ps .maskDiv{ z-index:2147482000!important; }
 
 html.dnd-ps .maskDiv .popDiv, html.dnd-ps .maskDiv .popSetDiv{
-  width:calc(100vw - 48px)!important;
+  width:calc(100% - 48px)!important;
   max-width:420px!important;
   border-radius:16px!important;
   background:var(--dnd-card)!important;
@@ -655,7 +967,7 @@ html.dnd-ps .maskDiv img{ background:#fff; border-radius:8px; }
 #dnd-app .dnd-sheet{
   position:fixed;
   inset:0;
-  z-index:2147483200;
+  z-index:2147483400;
   display:flex;
   align-items:flex-end;
   justify-content:center;
@@ -667,24 +979,28 @@ html.dnd-ps .maskDiv img{ background:#fff; border-radius:8px; }
   position:absolute;
   inset:0;
   background:rgba(0,0,0,.45);
-  -webkit-backdrop-filter:blur(2px);
-  backdrop-filter:blur(2px);
+  opacity:0;
+  transition:opacity .26s ease;
 }
 
+#dnd-app .dnd-sheet.is-open .dnd-sheet-mask{ opacity:1; }
+
+/* 提示框（M85 最终）：自然高度（不做 max-height / 内部滚动，真机上那些组合会把 fixed 层压扁）；
+   只保留上下滑入场/退场动画，时长与题号条展开/收起一致（260ms），两者同步。 */
 #dnd-app .dnd-sheet-panel{
   position:relative;
   width:100%;
   max-width:520px;
+  margin-bottom:0;
   background:var(--dnd-card);
   border-radius:20px 20px 0 0;
   padding:20px 18px calc(18px + env(safe-area-inset-bottom));
   box-shadow:var(--dnd-shadow2);
-  animation:dnd-sheet-in .22s ease;
+  transform:translateY(100%);
+  transition:transform .26s ease;
 }
 
-@keyframes dnd-sheet-in{ 
-from{ transform:translateY(24px); opacity:.6 } 
-to{ transform:none; opacity:1 } }
+#dnd-app .dnd-sheet.is-open .dnd-sheet-panel{ transform:none; }
 
 #dnd-app .dnd-sheet-title{
   font-size:17px;
@@ -709,7 +1025,7 @@ to{ transform:none; opacity:1 } }
   width:100%;
   height:48px;
   border:0;
-  border-radius:14px;
+  border-radius:12px;
   font-size:16.5px;
   font-weight:600;
   font-family:inherit;
@@ -765,7 +1081,7 @@ html.dnd-original #fanyaMarking, html.dnd-original .subNav, html.dnd-original .h
   z-index:2147483400;
   height:42px;
   padding:0 18px;
-  border-radius:21px;
+  border-radius:12px;
   background:var(--dnd-brand);
   color:#fff;
   font-size:15px;
@@ -777,7 +1093,6 @@ html.dnd-original #fanyaMarking, html.dnd-original .subNav, html.dnd-original .h
 
 .dnd-origbar[hidden]{ display:none!important; }
 
-#dnd-app .dnd-edb.is-wide{ width:auto; padding:0 10px; font-size:13px; }
 /* ---------- 元素重置（避免被电脑版页面自身的全局样式影响） ---------- */
 
 #dnd-app button{
@@ -792,6 +1107,7 @@ html.dnd-original #fanyaMarking, html.dnd-original .subNav, html.dnd-original .h
   text-align:inherit;
   line-height:inherit;
   cursor:pointer;
+  touch-action:manipulation;
   -webkit-tap-highlight-color:transparent;
 }
 
@@ -817,6 +1133,7 @@ html.dnd-ps body{ height:auto!important; min-height:100%!important; }
 html.dnd-ps{ height:auto!important; overflow-y:auto!important; overflow-x:hidden!important; }
 
 html.dnd-ps body{ height:auto!important; min-height:100%!important; overflow:visible!important; }
+
 /* ---------- 页面内容里的文字颜色统一跟随主题（防止电脑版页面样式把字染黑） ---------- */
 
 #dnd-app .dnd-stem, #dnd-app .dnd-stem *{ color:inherit; }
@@ -830,9 +1147,30 @@ html.dnd-ps body{ height:auto!important; min-height:100%!important; overflow:vis
 #dnd-app .dnd-unknown, #dnd-app .dnd-unknown *{ color:var(--dnd-text2); }
 
 #dnd-app .dnd-fab-save{ background:var(--dnd-card2); border:1px solid var(--dnd-line2); color:var(--dnd-text2); }
+
 /* ---------- 关键容器显式给文字颜色（电脑版页面常把 div/p 的 color 直接改成黑色） ---------- */
 
 #dnd-app .dnd-card, #dnd-app .dnd-stem, #dnd-app .dnd-ed, #dnd-app .dnd-edbody, #dnd-app .dnd-opt, #dnd-app .dnd-unknown{ color:var(--dnd-text); }
+
+/* 深色模式：题干/选项/答案里的行内颜色（style="color:#000"、<font color> 等）强制跟随主题，
+   否则深色背景下会出现看不清的黑字（2026-10-25 用户反馈：Java 作业“实验要求”那段） */
+html.dnd-dark #dnd-app .dnd-stem,
+html.dnd-dark #dnd-app .dnd-stem *{ color:var(--dnd-text)!important; }
+
+html.dnd-dark #dnd-app .dnd-stem a{ color:var(--dnd-brand)!important; }
+
+html.dnd-dark #dnd-app .dnd-opt .dnd-otext,
+html.dnd-dark #dnd-app .dnd-opt .dnd-otext *{ color:var(--dnd-text)!important; }
+
+html.dnd-dark #dnd-app .dnd-edbody,
+html.dnd-dark #dnd-app .dnd-edbody *{ color:var(--dnd-text)!important; }
+
+html.dnd-dark #dnd-app .dnd-stem table,
+html.dnd-dark #dnd-app .dnd-stem td,
+html.dnd-dark #dnd-app .dnd-stem th{
+  background:transparent!important;
+  border-color:var(--dnd-line2)!important;
+}
 
 #dnd-app .dnd-blank input::placeholder{ color:var(--dnd-text3); }
 
@@ -843,3 +1181,11 @@ html.dnd-dark #dnd-app .dnd-edcnt{ color:#8d949f; }
 #dnd-app .dnd-sheet-ok, #dnd-app .dnd-sheet-cancel{ text-align:center; }
 
 #dnd-app .dnd-sheet-title, #dnd-app .dnd-sheet-text{ text-align:center; }
+
+/* 深色下附件/工具/题号面板的细节微调 */
+html.dnd-dark #dnd-app .dnd-tool i,
+html.dnd-dark #dnd-app .dnd-atts-title,
+html.dnd-dark #dnd-app .dnd-attach-info i,
+html.dnd-dark #dnd-app .dnd-navsec{ color:#8d949f; }
+
+html.dnd-dark #dnd-app .dnd-color{ border-color:var(--dnd-card); box-shadow:0 0 0 1px var(--dnd-line2); }

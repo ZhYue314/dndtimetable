@@ -4,6 +4,8 @@
  * 数据：从 #fanyaMarking / form#submitForm 里读出题目、选项、编辑器 id
  * 作答：所有编辑都同步回页面自己的 UEditor / 隐藏 input，提交和保存调用
  *       页面自己的 submitValidate() / saveWork()，校验与提示仍然是页面的
+ * 附件：走页面 UEditor 的 fileUrl 上传接口，内容按学习通官方 attach-iframe
+ *       结构写回 UEditor（module="insertAttach"），预览沿用页面自己的读接口
  * ===================================================================== */
 (function () {
   'use strict';
@@ -12,6 +14,10 @@
   var D = W.__dndBridge = W.__dndBridge || {};
   var S = null;               // 运行时状态
   var READY_TIMEOUT = 5000;
+  var SYNC_DELAY = 320;       // 简答内容写回 UEditor 的去抖（毫秒）
+  var BLANK_DELAY = 300;
+  var MAX_FILE = 500 * 1024 * 1024;   // 与页面附件上传限制一致
+  var COLORS = ['#16181d', '#e5484d', '#e6a23c', '#12a150', '#3b6ef6', '#a855f7'];
 
   /* ---------------- 小工具 ---------------- */
   function txt(e) { return e ? String(e.textContent || '').replace(/\s+/g, ' ').trim() : ''; }
@@ -47,6 +53,17 @@
   function emptyHTML(h) { return norm(plain(h)) === '' && !/<img|<video|<table|<iframe/i.test(h || ''); }
   function byId(id) { return DOC.getElementById(id); }
   function qsa(sel, root) { return Array.prototype.slice.call((root || DOC).querySelectorAll(sel)); }
+  function extOf(name) { var m = String(name || '').match(/\.([a-z0-9]{1,8})$/i); return m ? m[1].toLowerCase() : ''; }
+  /** 与页面 attachment 对话框一致的字节格式（1.23K / 4.56M）。 */
+  function fmtSize(n) {
+    n = Number(n) || 0;
+    if (n <= 0) return '';
+    if (n < 1024) return n + 'B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(2) + 'K';
+    if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + 'M';
+    return (n / (1024 * 1024 * 1024)).toFixed(2) + 'G';
+  }
+  function showToast(msg) { try { DndBridge.toast(String(msg).slice(0, 80)); } catch (e) { } }
 
   /* ---------------- 读取页面数据 ---------------- */
   function parseQuestion(qEl) {
@@ -61,7 +78,7 @@
       typeName: norm(parts[0]) || '题目',
       score: norm(parts[1] || ''),
       stem: '', kind: 'unknown',
-      options: [], blanks: [], editorId: '',
+      options: [], blanks: [], editorId: '', att: [],
       answerInput: byId('answer' + qid),
       ui: {}
     };
@@ -187,6 +204,7 @@
       '<div class="dnd-progress">' +
       '<span class="dnd-progress-text" id="dnd-prog"><b>0</b> / ' + m.all.length + '</span>' +
       '<div class="dnd-progress-bar"><i id="dnd-prog-bar"></i></div>' +
+      '<button class="dnd-navopen" id="dnd-nav-open" aria-label="展开全部题号">题号<b>▾</b></button>' +
       '</div>' +
       '<div class="dnd-nav" id="dnd-nav">' + items + '</div>' +
       '</div>';
@@ -202,16 +220,18 @@
   function editorHTML(q) {
     return '<div class="dnd-ed" data-q="' + q.idx + '">' +
       '<div class="dnd-edbar">' +
-      '<button class="dnd-edb" data-cmd="bold"><span style="font-weight:800">B</span></button>' +
-      '<button class="dnd-edb" data-cmd="italic"><span style="font-style:italic;font-family:Georgia,serif">I</span></button>' +
-      '<button class="dnd-edb" data-cmd="underline"><span style="text-decoration:underline">U</span></button>' +
+      '<button class="dnd-edb" data-cmd="bold" aria-label="加粗"><span style="font-weight:800">B</span></button>' +
+      '<button class="dnd-edb" data-cmd="italic" aria-label="斜体"><span style="font-style:italic;font-family:Georgia,serif">I</span></button>' +
+      '<button class="dnd-edb" data-cmd="underline" aria-label="下划线"><span style="text-decoration:underline">U</span></button>' +
       '<div class="dnd-eddiv"></div>' +
-      '<button class="dnd-edb" data-cmd="insertUnorderedList"><span class="dnd-ico">≡</span></button>' +
-      '<div class="dnd-eddiv"></div>' +
+      '<button class="dnd-edb" data-cmd="insertUnorderedList" aria-label="无序列表"><span class="dnd-ico">≡</span></button>' +
       '<button class="dnd-edb is-wide" data-act="image">图片</button>' +
+      '<button class="dnd-edb is-wide" data-act="file">文件</button>' +
+      '<button class="dnd-edb dnd-edmore" data-act="more" aria-label="更多工具"><span class="dnd-ico">⋯</span></button>' +
       '<span class="dnd-edcnt" data-cnt>0 字</span>' +
       '</div>' +
-      '<div class="dnd-edbody" contenteditable="true" data-ph="在这里输入答案，支持加粗、列表和插入图片"></div>' +
+      '<div class="dnd-edbody" contenteditable="true" data-ph="在这里输入答案，支持加粗、列表、插入图片和文件"></div>' +
+      '<div class="dnd-atts" hidden></div>' +
       '<div class="dnd-up" hidden><i></i></div>' +
       '</div>';
   }
@@ -269,6 +289,35 @@
       '</div>';
   }
 
+  function toolsHTML() {
+    var tiles = [
+      ['ol', '1.', '有序列表'],
+      ['strike', 'S', '删除线'],
+      ['clear', 'Tx', '清除格式'],
+      ['table', '▦', '插入表格'],
+      ['left', '⇤', '左对齐'],
+      ['center', '↔', '居中'],
+      ['right', '⇥', '右对齐'],
+      ['undo', '↶', '撤销'],
+      ['redo', '↷', '重做'],
+      ['smaller', 'A−', '字号小'],
+      ['bigger', 'A+', '字号大']
+    ];
+    var grid = tiles.map(function (t) {
+      var style = t[0] === 'strike' ? ' style="text-decoration:line-through"' : '';
+      return '<button class="dnd-tool" data-tool="' + t[0] + '">' +
+        '<b' + style + '>' + t[1] + '</b><i>' + t[2] + '</i></button>';
+    }).join('');
+    var colors = COLORS.map(function (c) {
+      return '<button class="dnd-color" data-color="' + c + '" style="background:' + c + '"></button>';
+    }).join('');
+    // 内联展开的工具条（不再用固定弹层：避免键盘/软层下定位异常）
+    return '<div class="dnd-toolsrow" id="dnd-toolsrow" hidden>' +
+      '<div class="dnd-toolgrid">' + grid + '</div>' +
+      '<div class="dnd-colorrow"><span class="dnd-colorlab">颜色</span>' + colors + '</div>' +
+      '</div>';
+  }
+
   function fabHTML() {
     return '<div class="dnd-fabbar">' +
       '<button class="dnd-fab dnd-fab-save" id="dnd-save">保存</button>' +
@@ -298,7 +347,10 @@
       if (!r.blanks.length) return false;
       return r.blanks.some(function (b) { return hasAnswer(readEditor(b.editorId)); });
     }
-    if (r.kind === 'essay') return hasAnswer(readEditor(r.editorId));
+    if (r.kind === 'essay') {
+      if (r.att && r.att.some(function (a) { return !a.uploading; })) return true;
+      return r.ui.body ? hasAnswer(r.ui.body.innerHTML) : hasAnswer(readEditor(r.editorId));
+    }
     return false;
   }
 
@@ -311,12 +363,16 @@
   }
 
   function paintDone(r, force) {
+    if (!r || typeof r.idx !== 'number') return;
     var done = force === undefined ? recAnswered(r) : force;
-    var card = r.ui.card;
+    var card = r.ui && r.ui.card;
     if (card) card.classList.toggle('is-done', done);
-    var chip = r.ui.nav;
+    var chip = r.ui && r.ui.nav;
     if (chip) chip.classList.toggle('is-done', done);
-    S.done[r.idx] = done;
+    if (S && S.done) S.done[r.idx] = done;
+    if (S && S.navCells && S.navCells[r.idx]) {
+      S.navCells[r.idx].classList.toggle('is-done', done);
+    }
   }
 
   function updateProgress() {
@@ -331,10 +387,13 @@
 
   /* ---------------- 编辑器同步 ---------------- */
   function editorCount(r) {
-    if (!r.ui.body) return;
-    var n = plain(r.ui.body.innerHTML).length;
-    var imgs = r.ui.body.querySelectorAll('img').length;
-    if (r.ui.cnt) r.ui.cnt.textContent = n + ' 字' + (imgs ? (' · ' + imgs + ' 图') : '');
+    if (!r.ui || !r.ui.body) return;
+    var body = r.ui.body;
+    var n = String(body.textContent || '').replace(/\s+/g, '').length;
+    var imgs = body.querySelectorAll('img').length;
+    var atts = (r.att || []).filter(function (a) { return !a.uploading; }).length;
+    var s = n + ' 字' + (imgs ? (' · ' + imgs + ' 图') : '') + (atts ? (' · ' + atts + ' 附件') : '');
+    if (r.ui.cnt && r.ui.cnt.textContent !== s) r.ui.cnt.textContent = s;
   }
 
   function normalizeHTML(body) {
@@ -356,10 +415,78 @@
     return c.innerHTML;
   }
 
-  function syncEssay(r) {
-    if (!r.ui.body) return;
+  /* ---------------- 附件 ---------------- */
+
+  /** 官方附件 iframe 的 HTML（与页面 uploadCommon.js 的 addFileToEditor 一致）。 */
+  function ueAttachHTML(a) {
+    var type = String(a.type || extOf(a.name) || 'file').replace(/^\./, '').toLowerCase();
+    var obj = { objectid: a.obj, name: a.name, type: type, size: a.size || '' };
+    var b64 = '';
+    try { b64 = W.btoa(encodeURIComponent(JSON.stringify(obj))); } catch (e) { }
+    return '<p><br></p><div class="editor-iframe" contenteditable="false">' +
+      '<iframe frameborder="0" scrolling="no" src="/ananas/common-modules/attachment/insertCloud.html" ' +
+      'class="attach-iframe" module="insertAttach" objectid="' + esc(a.obj) + '" filename="' + esc(a.name) + '" ' +
+      'filetype="' + esc(type) + '" filesize="' + esc(a.size || '') + '" name="' + esc(b64) + '" ' +
+      'style="display: block; max-width: 620px; width: 100%; height: 74px;"></iframe></div><p><br></p>';
+  }
+
+  function attFromIframe(ifr) {
+    var obj = String(ifr.getAttribute('objectid') || '');
+    var name = String(ifr.getAttribute('filename') || '') || '附件';
+    var type = String(ifr.getAttribute('filetype') || '').replace(/^\./, '').toLowerCase();
+    var size = String(ifr.getAttribute('filesize') || '');
+    if (!obj && !name) return null;
+    return { obj: obj, name: name, type: type || extOf(name) || 'file', size: size, uploading: false };
+  }
+
+  /** UEditor 内容 → 手机编辑区 HTML + 附件列表（附件不参与 contenteditable）。 */
+  function splitEssayHTML(html) {
+    var wrap = DOC.createElement('div');
+    wrap.innerHTML = String(html || '');
+    var atts = [];
+    qsa('iframe[module="insertAttach"], iframe.attach-iframe', wrap).forEach(function (ifr) {
+      var a = attFromIframe(ifr);
+      if (a) atts.push(a);
+    });
+    qsa('.editor-iframe', wrap).forEach(function (el) {
+      // 只处理包裹附件 iframe 的容器（音频/笔记等其它 iframe 原样保留）
+      if (!el.querySelector('iframe[module="insertAttach"], iframe.attach-iframe')) return;
+      // 官方附件 HTML 前后各有一个占位的 <p><br></p>，显示时一并清掉，避免出现空行
+      var prev = el.previousElementSibling, next = el.nextElementSibling;
+      [prev, next].forEach(function (p) {
+        if (!p || p.tagName !== 'P') return;
+        if (p.querySelector('img,iframe,table,video')) return;
+        if (norm(p.textContent) === '') { if (p.parentNode) p.parentNode.removeChild(p); }
+      });
+      if (el.parentNode) el.parentNode.removeChild(el);
+    });
+    // 兜底：旧版附件链接（href 里带 objectId）
+    qsa('a', wrap).forEach(function (a) {
+      var href = String(a.getAttribute('href') || '');
+      var m = href.match(/objectId=([^&]+)/);
+      if (!m) return;
+      var obj = decodeURIComponent(m[1]);
+      if (atts.some(function (x) { return x.obj === obj; })) return;
+      var name = txt(a) || '附件';
+      atts.push({ obj: obj, name: name, type: extOf(name) || 'file', size: '', uploading: false });
+      if (a.parentNode) a.parentNode.removeChild(a);
+    });
+    return { html: wrap.innerHTML, atts: atts };
+  }
+
+  function ueEssayHTML(r) {
     var html = normalizeHTML(r.ui.body);
-    if (html === (r.ui.lastHtml || '')) { return; }
+    (r.att || []).forEach(function (a) {
+      if (a.uploading || !a.obj) return;
+      html += ueAttachHTML(a);
+    });
+    return html;
+  }
+
+  function syncEssay(r) {
+    if (!r.ui || !r.ui.body) return;
+    var html = ueEssayHTML(r);
+    if (html === (r.ui.lastHtml || '')) return;
     r.ui.lastHtml = html;
     writeEditor(r.editorId, html);
   }
@@ -386,14 +513,14 @@
     }));
   }
 
-  /** 有内容（文字或图片）才算作答。 */
+  /** 有内容（文字或图片/附件）才算作答。 */
   function hasAnswer(html) {
-    return norm(plain(html)) !== '' || /<img|<video|<table/i.test(html || '');
+    return norm(plain(html)) !== '' || /<img|<video|<table|insertAttach/i.test(html || '');
   }
 
-  /* ---------------- 图片上传（沿用页面自己的上传接口） ---------------- */
+  /* ---------------- 上传（图片 / 附件，都走页面自己的接口） ---------------- */
   function showUp(r, msg, kind) {
-    if (!r.ui.up) return;
+    if (!r || !r.ui || !r.ui.up) return;
     r.ui.up.hidden = !msg;
     r.ui.up.classList.toggle('is-err', kind === 'err');
     var i = r.ui.up.querySelector('i') || r.ui.up;
@@ -402,8 +529,56 @@
 
   function editorImageUrl(r) {
     var ed = ue(r.editorId);
-    try { if (ed && ed.getOpt) return String(ed.getOpt('imageUrl') || ''); } catch (e) { }
+    try {
+      if (ed && ed.getOpt) {
+        var u = String(ed.getOpt('imageUrl') || '');
+        if (u) return u;
+      }
+    } catch (e) { }
+    try { if (W.UEDITOR_CONFIG && W.UEDITOR_CONFIG.imageUrl) return String(W.UEDITOR_CONFIG.imageUrl); } catch (e) { }
     return '';
+  }
+
+  function editorFileUrl(r) {
+    var ed = ue(r.editorId);
+    try {
+      if (ed && ed.getOpt) {
+        var u = String(ed.getOpt('fileUrl') || '');
+        if (u) return u;
+      }
+    } catch (e) { }
+    try { if (W.UEDITOR_CONFIG && W.UEDITOR_CONFIG.fileUrl) return String(W.UEDITOR_CONFIG.fileUrl); } catch (e) { }
+    return '';
+  }
+
+  function hiddenValue(id, globalKey) {
+    var el = byId(id);
+    if (el && String(el.value || '').length) return String(el.value);
+    try { if (W[globalKey]) return String(W[globalKey]); } catch (e) { }
+    return '';
+  }
+
+  /** 页面附件对话框会在 fileUrl 追加的上传校验参数（source/enc2/t/uid）。 */
+  function upQuery() {
+    var enc = hiddenValue('uploadEnc', 'uploadEnc');
+    var t = hiddenValue('uploadTimeStamp', 'currentTime');
+    var uid = hiddenValue('userId', 'uid');
+    if (!enc && !t && !uid) return '';
+    return 'source=1&enc2=' + encodeURIComponent(enc) + '&t=' + encodeURIComponent(t) + '&uid=' + encodeURIComponent(uid);
+  }
+
+  function objectIdFromUrl(url) {
+    var m = String(url || '').match(/objectId=([^&]+)/);
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+
+  /** 服务端返回的相对地址 → 绝对地址（附件 read 接口用）。 */
+  function absUrl(u) {
+    u = String(u || '');
+    if (!u) return '';
+    if (/^https?:/i.test(u)) return u;
+    if (u.charAt(0) === '/') return W.location.protocol + '//' + W.location.host + u;
+    return W.location.protocol + '//' + W.location.host + '/' + u;
   }
 
   function saveRange(r) {
@@ -415,87 +590,53 @@
     } catch (e) { }
   }
 
-  function insertHTML(r, html) {
-    var body = r.ui.body;
-    if (!body) return;
-    body.focus();
-    try {
-      if (r.ui.range) {
-        var sel = W.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(r.ui.range);
-      }
-    } catch (e) { }
-    try { DOC.execCommand('insertHTML', false, html); } catch (e) {
-      body.insertAdjacentHTML('beforeend', html);
-    }
-    r.ui.range = null;
-    syncEssay(r);
-    editorCount(r);
-    paintDone(r);
-    updateProgress();
+  /** 打开系统文件选择器前先收起键盘/焦点：避免收起键盘时原生选择面板从屏幕中间滑出、
+   *  以及关闭面板后已收起的键盘又弹回来。 */
+  function blurActiveElement() {
+    try { if (DOC.activeElement && DOC.activeElement.blur) DOC.activeElement.blur(); } catch (e) { }
+  }
+
+  /** 隐藏 file input 用视口内 1px 透明元素，避免离屏元素把 WebView 横向滚动/闪屏。 */
+  function hiddenFileInputStyle() {
+    return 'position:fixed;left:50%;top:50%;width:1px;height:1px;margin:0;padding:0;border:0;' +
+      'opacity:0.02;pointer-events:none;z-index:-1;';
   }
 
   /**
-   * 插入一个 DOM 节点到编辑区光标处（用 Range API，不依赖 execCommand，
-   * 从系统文件选择器返回后 execCommand 有可能静默失效）。
+   * 打开系统选择器前后守住页面滚动位置：键盘收放/原生面板会让 WebView 自己跳位
+   * （用户反馈：107 题点图片/文件会跳到 52 题）。用户没选文件（取消）时恢复原位。
    */
-  function insertNode(r, node) {
-    var body = r.ui.body;
-    if (!body) return false;
-    var sel = W.getSelection ? W.getSelection() : null;
-    var range = null;
-    try {
-      body.focus();
-      if (r.ui.range && body.contains(r.ui.range.startContainer)) range = r.ui.range;
-      if (!range) {
-        range = DOC.createRange();
-        range.selectNodeContents(body);
-        range.collapse(false);
-      }
-      var lastNode = (node.nodeType === 11) ? node.lastChild : node;
-      range.deleteContents();
-      range.insertNode(node);
-      if (lastNode) {
-        var after = DOC.createRange();
-        after.setStartAfter(lastNode);
-        after.collapse(true);
-        if (sel) { sel.removeAllRanges(); sel.addRange(after); }
-      }
-      r.ui.range = null;
-      return true;
-    } catch (e) {
-      log('新前端 插入异常 ' + e);
-      try { body.appendChild(node); return true; } catch (e2) { return false; }
-    }
-  }
-
-  function insertImage(r, url) {
-    if (!url) return false;
-    var img = DOC.createElement('img');
-    img.src = url;
-    img.setAttribute('data-dnd-img', '1');
-    img.onerror = function () { showUp(r, '图片已上传但显示失败（服务器拒绝预览），不影响提交', 'err'); };
-    var p = DOC.createElement('p');
-    p.appendChild(DOC.createElement('br'));
-    var frag = DOC.createDocumentFragment();
-    frag.appendChild(img);
-    frag.appendChild(p);
-    var ok = insertNode(r, frag);
-    syncEssay(r);
-    editorCount(r);
-    paintDone(r);
-    updateProgress();
-    return ok;
+  function keepScrollAroundPicker(keepY, isPicked) {
+    var restore = function () {
+      try {
+        if (isPicked && isPicked()) return;
+        var y = W.scrollY || DOC.documentElement.scrollTop || 0;
+        if (Math.abs(y - keepY) > 16) { cancelScrollAnim(); W.scrollTo(0, keepY); }
+      } catch (e) { }
+    };
+    setTimeout(restore, 800);
+    setTimeout(restore, 1600);
+    var onFocus = function () {
+      W.removeEventListener('focus', onFocus);
+      setTimeout(restore, 100);
+    };
+    try { W.addEventListener('focus', onFocus); } catch (e) { }
+    setTimeout(function () { try { W.removeEventListener('focus', onFocus); } catch (e) { } }, 20000);
   }
 
   function pickImage(r) {
+    var keepY = W.scrollY || DOC.documentElement.scrollTop || 0;
+    var picked = false;
+    blurActiveElement();
+    try { W.scrollTo(0, keepY); } catch (e) { }
     var inp = DOC.createElement('input');
     inp.type = 'file';
     inp.accept = 'image/*';
-    inp.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;';
+    inp.style.cssText = hiddenFileInputStyle();
     DOC.body.appendChild(inp);
+    setTimeout(function () { if (inp.parentNode) inp.parentNode.removeChild(inp); }, 90000);
     inp.addEventListener('change', function () {
+      picked = true;
       var f = inp.files && inp.files[0];
       var url = editorImageUrl(r);
       var parent = inp.parentNode;
@@ -524,6 +665,571 @@
         });
     });
     inp.click();
+    keepScrollAroundPicker(keepY, function () { return picked; });
+  }
+
+  function pickFile(r) {
+    var keepY = W.scrollY || DOC.documentElement.scrollTop || 0;
+    var picked = false;
+    blurActiveElement();
+    try { W.scrollTo(0, keepY); } catch (e) { }
+    var inp = DOC.createElement('input');
+    inp.type = 'file';
+    inp.style.cssText = hiddenFileInputStyle();
+    DOC.body.appendChild(inp);
+    setTimeout(function () { if (inp.parentNode) inp.parentNode.removeChild(inp); }, 90000);
+    inp.addEventListener('change', function () {
+      picked = true;
+      var f = inp.files && inp.files[0];
+      var parent = inp.parentNode;
+      if (parent) parent.removeChild(inp);
+      if (!f) return;
+      uploadAttachment(r, f);
+    });
+    inp.click();
+    keepScrollAroundPicker(keepY, function () { return picked; });
+  }
+
+  function uploadAttachment(r, f) {
+    var base = editorFileUrl(r);
+    if (!base) { showUp(r, '当前页面不支持上传文件', 'err'); return; }
+    var size = f.size || 0;
+    if (size > MAX_FILE) { showUp(r, '文件超过 500MB，无法上传', 'err'); return; }
+    var pending = {
+      obj: '', name: f.name || '附件', type: extOf(f.name) || 'file',
+      size: fmtSize(size), uploading: true
+    };
+    r.att = r.att || [];
+    r.att.push(pending);
+    renderAtts(r);
+    showUp(r, '文件上传中…', '');
+    log('新前端 文件上传开始 type=' + pending.type);
+    var url = base;
+    var q = upQuery();
+    if (q) url += (url.indexOf('?') > -1 ? '&' : '?') + q;
+    var fd = new FormData();
+    fd.append('upfile', f, f.name || 'attachment');
+    fetch(url, { method: 'POST', body: fd, credentials: 'include' })
+      .then(function (res) { return res.json(); })
+      .then(function (json) {
+        if (json && (json.state === 'SUCCESS' || json.state === 'success') && json.url) {
+          pending.obj = objectIdFromUrl(json.url) || String(json.objectid || '');
+          pending.url = absUrl(json.url);
+          pending.uploading = false;
+          pending.name = json.original || json.title || pending.name;
+          var ft = String(json.fileType || '').replace(/^\./, '').toLowerCase();
+          pending.type = ft || extOf(pending.name) || pending.type;
+          pending.size = fmtSize(json.size || size) || pending.size;
+          renderAtts(r);
+          syncEssay(r);
+          editorCount(r);
+          paintDone(r);
+          updateProgress();
+          showUp(r, '文件已上传', '');
+          setTimeout(function () { showUp(r, '', ''); }, 1500);
+          log('新前端 文件上传成功 obj=' + (pending.obj ? 'Y' : 'N'));
+        } else {
+          r.att = r.att.filter(function (a) { return a !== pending; });
+          renderAtts(r);
+          var why = json && json.state ? String(json.state).slice(0, 30) : '';
+          showUp(r, '文件上传失败' + (why ? '：' + why : '，请重试'), 'err');
+          log('新前端 文件上传失败 ' + why);
+        }
+      })
+      .catch(function () {
+        r.att = r.att.filter(function (a) { return a !== pending; });
+        renderAtts(r);
+        showUp(r, '文件上传失败，请检查网络', 'err');
+        log('新前端 文件上传异常');
+      });
+  }
+
+  /** 附件读接口：优先用上传返回的 url；read 接口 302 到下载地址，交给 WebView/下载器处理。 */
+  function attReadUrl(a) {
+    if (!a) return '';
+    var base = absUrl(a.url);
+    if (!base) {
+      if (!a.obj) return '';
+      base = W.location.protocol + '//' + W.location.host +
+        '/ueditorupload/read?objectId=' + encodeURIComponent(a.obj);
+    }
+    var u = base;
+    if (u.indexOf('fileOriName=') < 0) {
+      u += (u.indexOf('?') > -1 ? '&' : '?') + 'fileOriName=' + encodeURIComponent(a.name || '附件');
+    }
+    try {
+      var noDl = W.ATTACH__NO_DOWNLOAD_PATH;
+      var allowEl = byId('allowDownloadAttachment');
+      var allow = allowEl ? String(allowEl.value || '0') : '0';
+      if (noDl && String(noDl).length > 0 && allow === '0') u = u.replace('/ueditorupload/read', String(noDl));
+    } catch (e) { }
+    return u;
+  }
+
+  function previewAttach(a) {
+    var url = attReadUrl(a);
+    if (!url) { showToast('附件地址缺失'); return; }
+    log('新前端 打开附件');
+    // 同窗口导航：read 接口返回 302 + Content-Disposition，由 App 的 DownloadListener 接管下载
+    try {
+      W.location.href = url;
+    } catch (e) {
+      var form = DOC.createElement('form');
+      form.method = 'POST';
+      form.action = url;
+      form.style.display = 'none';
+      form.target = '';
+      DOC.body.appendChild(form);
+      try { form.submit(); } catch (e2) { showToast('无法打开附件'); }
+      setTimeout(function () { if (form.parentNode) form.parentNode.removeChild(form); }, 30000);
+    }
+  }
+
+  /* ---------------- 附件条渲染 ---------------- */
+  function renderAtts(r) {
+    if (!r.ui || !r.ui.atts) return;
+    var box = r.ui.atts;
+    var list = r.att || [];
+    if (!list.length) { box.hidden = true; box.innerHTML = ''; return; }
+    box.hidden = false;
+    var html = '<div class="dnd-atts-title">附件</div>';
+    list.forEach(function (a, i) {
+      html += '<div class="dnd-attach' + (a.uploading ? ' is-up' : '') + '" data-i="' + i + '">' +
+        '<span class="dnd-attach-ico">' + (a.uploading ? '↑' : '📎') + '</span>' +
+        '<span class="dnd-attach-info"><b>' + esc(a.name) + '</b><i>' +
+        (a.uploading ? '上传中…' : esc(String(a.type || 'file').toUpperCase() + (a.size ? ' · ' + a.size : ''))) +
+        '</i></span>' +
+        (a.uploading ? '' : '<span class="dnd-attach-del" data-del="' + i + '">×</span>') +
+        '</div>';
+    });
+    box.innerHTML = html;
+  }
+
+  /* ---------------- 图片插入 ---------------- */
+  function insertHTML(r, html) {
+    var body = r.ui.body;
+    if (!body) return;
+    body.focus();
+    try {
+      if (r.ui.range) {
+        var sel = W.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(r.ui.range);
+      }
+    } catch (e) { }
+    try { DOC.execCommand('insertHTML', false, html); } catch (e) {
+      body.insertAdjacentHTML('beforeend', html);
+    }
+    r.ui.range = null;
+    syncEssay(r);
+    editorCount(r);
+    paintDone(r);
+    updateProgress();
+  }
+
+  /**
+   * 插入一个 DOM 节点到编辑区光标处（用 Range API，不依赖 execCommand，
+   * 从系统文件选择器返回后 execCommand 有可能静默失效）。
+   * noFocus=true 时不抢焦点（选完图片/文件返回后不重新唤起键盘）。
+   */
+  function insertNode(r, node, noFocus) {
+    var body = r.ui.body;
+    if (!body) return false;
+    var sel = W.getSelection ? W.getSelection() : null;
+    var range = null;
+    try {
+      if (!noFocus) body.focus();
+      if (r.ui.range && body.contains(r.ui.range.startContainer)) range = r.ui.range;
+      if (!range) {
+        range = DOC.createRange();
+        range.selectNodeContents(body);
+        range.collapse(false);
+      }
+      var lastNode = (node.nodeType === 11) ? node.lastChild : node;
+      range.deleteContents();
+      range.insertNode(node);
+      if (lastNode && !noFocus) {
+        var after = DOC.createRange();
+        after.setStartAfter(lastNode);
+        after.collapse(true);
+        if (sel) { sel.removeAllRanges(); sel.addRange(after); }
+      }
+      r.ui.range = null;
+      return true;
+    } catch (e) {
+      log('新前端 插入异常 ' + e);
+      try { body.appendChild(node); return true; } catch (e2) { return false; }
+    }
+  }
+
+  function insertImage(r, url) {
+    if (!url) return false;
+    var img = DOC.createElement('img');
+    img.src = url;
+    img.setAttribute('data-dnd-img', '1');
+    img.onerror = function () { showUp(r, '图片已上传但显示失败（服务器拒绝预览），不影响提交', 'err'); };
+    img.onload = function () {
+      try { img.scrollIntoView({ block: 'nearest' }); } catch (e) { }
+    };
+    var p = DOC.createElement('p');
+    p.appendChild(DOC.createElement('br'));
+    var frag = DOC.createDocumentFragment();
+    frag.appendChild(img);
+    frag.appendChild(p);
+    var ok = insertNode(r, frag, true);
+    syncEssay(r);
+    editorCount(r);
+    paintDone(r);
+    updateProgress();
+    return ok;
+  }
+
+  /* ---------------- 工具条（在编辑区内部展开，不用固定弹层） ---------------- */
+  var TOOL_CMD = {
+    ol: 'insertOrderedList', strike: 'strikeThrough', clear: 'removeFormat',
+    left: 'justifyLeft', center: 'justifyCenter', right: 'justifyRight',
+    undo: 'undo', redo: 'redo'
+  };
+
+  /** 颜色选中环：记住最近一次选的色，重开工具条时仍能看出当前选的是哪个（M85）。 */
+  function markToolColor(hex) {
+    if (S) S.toolColor = hex || '';
+    var row = byId('dnd-toolsrow');
+    if (!row) return;
+    qsa('.dnd-color', row).forEach(function (b) {
+      b.classList.toggle('is-sel', !!hex && b.getAttribute('data-color') === hex);
+    });
+  }
+
+  /**
+   * 工具条「随键盘上移/回落」的动画参数：时长取系统键盘动画时长、曲线用 easeOutCubic 的近似，
+   * 和 smoothScrollTo 的答题框让位滚动完全一致，这样两者不会各动各的（M85）。
+   */
+  function setToolsTransition(dur) {
+    var row = byId('dnd-toolsrow');
+    if (!row) return;
+    var d = Math.round(Number(dur) || 0);
+    if (!d) d = 260;
+    d = Math.max(160, Math.min(600, d));
+    row.style.transition = 'opacity 160ms ease, transform ' + d + 'ms cubic-bezier(.33,1,.68,1)';
+  }
+
+  function closeTools() {
+    var row = byId('dnd-toolsrow');
+    if (!row) return;
+    var wasOpen = !row.hidden && row.classList.contains('is-open');
+    row.classList.remove('is-open');
+    var r = S && S.toolsFor;
+    if (r && r.ui && r.ui.body) saveRange(r);
+    if (S) { S.toolsFor = null; S.toolsPanelH = 0; }
+    // 键盘已经收起时主动让网页失焦：否则布局收起后系统可能又把键盘唤起（M83）
+    if (S && !S.ime) {
+      try { if (DOC.activeElement && DOC.activeElement.blur) DOC.activeElement.blur(); } catch (e) { }
+    }
+    setTimeout(function () {
+      if (!row.classList.contains('is-open')) row.hidden = true;
+    }, 260);
+    // 关工具条时答题框要滑回键盘正上方（M85）：和工具条收起同一帧、同一时长开始，
+    // 所以看起来是「一起回落」，而不是工具条没了、答题框还停在半空。
+    if (wasOpen && S && S.ime > 0) {
+      var dur = Math.max(160, Math.min(600, S.imeAnimDur || 240));
+      setToolsTransition(dur);
+      try { D.ensureCaretVisible(S.ime, true, dur); } catch (e) { }
+    }
+    invalidateTops();
+  }
+
+  /**
+   * 工具条改为「键盘上方的悬浮条」（M84）：不再插入编辑区内部撑高布局，
+   * 所以不会把答题框挤到键盘下面；位置随 `--dnd-ime` 跟随键盘，答题框滚到工具条上方。
+   * M85：整条上移改用 transform 平移（不再改 bottom 触发布局），色块不再随重排抖动。
+   */
+  function openTools(r) {
+    var row = byId('dnd-toolsrow');
+    var appRoot = byId('dnd-app');
+    if (!row || !appRoot || !r || !r.ui || !r.ui.body) return;
+    if (S.toolsFor === r && !row.hidden) { closeTools(); return; }
+    saveRange(r);
+    S.toolsFor = r;
+    if (row.parentNode !== appRoot) appRoot.appendChild(row);
+    row.hidden = false;
+    var maxPan = Math.round((W.innerHeight || 640) * 0.42);
+    row.style.maxHeight = Math.max(170, Math.min(330, maxPan)) + 'px';
+    try { S.toolsPanelH = (row.scrollHeight || 0) + 12; } catch (e) { S.toolsPanelH = 220; }
+    var dur = Math.max(160, Math.min(600, S.imeAnimDur || 260));
+    setToolsTransition(dur);      // 上移动画与页面滚动同速（M85）
+    markToolColor(S.toolColor);   // 恢复颜色选中环
+    // 与键盘动画同时展开：聚焦编辑区触发键盘，同一帧开始工具条动画
+    try {
+      if (r.ui.body && DOC.activeElement !== r.ui.body) r.ui.body.focus();
+    } catch (e) { }
+    W.requestAnimationFrame(function () { row.classList.add('is-open'); });
+    // 键盘本来就开着时（没有 IME 动画事件）：工具条上移和答题框让位同一帧开始，速度一致
+    if (S.ime > 0) {
+      try { D.ensureCaretVisible(S.ime, true, dur); } catch (e) { }
+    }
+    setTimeout(function () {
+      if (S) {
+        try { S.toolsPanelH = byId('dnd-toolsrow').getBoundingClientRect().height + 12; } catch (e) { }
+      }
+    }, 300);
+    invalidateTops();
+  }
+
+  function restoreSelection(r) {
+    if (!r || !r.ui || !r.ui.body) return;
+    try {
+      r.ui.body.focus();
+      if (r.ui.range) {
+        var sel = W.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(r.ui.range);
+      }
+    } catch (e) { }
+  }
+
+  function applyFontDelta(r, delta) {
+    var body = r.ui.body;
+    var sel = W.getSelection ? W.getSelection() : null;
+    if (!sel || !sel.rangeCount || !body) return;
+    var rg = sel.getRangeAt(0);
+    if (rg.collapsed) { showUp(r, '先选中要调整的文字', 'err'); setTimeout(function () { showUp(r, '', ''); }, 1600); return; }
+    var span = DOC.createElement('span');
+    span.style.fontSize = delta > 0 ? '19px' : '13px';
+    try {
+      var frag = rg.extractContents();
+      span.appendChild(frag);
+      rg.insertNode(span);
+      sel.removeAllRanges();
+      var after = DOC.createRange();
+      after.selectNodeContents(span);
+      after.collapse(false);
+      sel.addRange(after);
+    } catch (e) { log('新前端 字号异常 ' + e); }
+  }
+
+  function insertTable(r) {
+    var rows = '';
+    for (var i = 0; i < 3; i++) {
+      rows += '<tr>';
+      for (var j = 0; j < 3; j++) {
+        rows += '<td style="border:1px solid #c9cfd8;padding:6px 8px;min-width:56px"><br></td>';
+      }
+      rows += '</tr>';
+    }
+    var html = '<table style="border-collapse:collapse;width:100%;margin:8px 0"><tbody>' + rows + '</tbody></table><p><br></p>';
+    try { DOC.execCommand('insertHTML', false, html); } catch (e) {
+      var d = DOC.createElement('div');
+      d.innerHTML = html;
+      insertNode(r, d);
+    }
+  }
+
+  function applyTool(kind, val) {
+    var r = S && S.toolsFor;
+    if (!r || !r.ui || !r.ui.body) return;
+    restoreSelection(r);
+    try {
+      if (TOOL_CMD[kind]) {
+        DOC.execCommand(TOOL_CMD[kind], false, null);
+      } else if (kind === 'smaller') {
+        applyFontDelta(r, -2);
+      } else if (kind === 'bigger') {
+        applyFontDelta(r, 2);
+      } else if (kind === 'table') {
+        insertTable(r);
+      } else if (kind === 'color') {
+        DOC.execCommand('styleWithCSS', false, true);
+        DOC.execCommand('foreColor', false, val);
+      }
+    } catch (e) { log('新前端 工具异常 ' + e); }
+    saveRange(r);           // 命令执行后更新选区，便于连续使用
+    syncEssay(r);
+    editorCount(r);
+    paintDone(r);
+    updateProgress();
+  }
+
+  /* ---------------- 全部题号：吸顶条原位向下展开（单行 ↔ 多行，不用弹层） ---------------- */
+  function navExpanded() {
+    var st = byId('dnd-sticky');
+    return !!(st && st.classList.contains('is-navopen'));
+  }
+
+  function applyNavLayout(open) {
+    var nav = byId('dnd-nav');
+    if (!nav) return;
+    // 内联兜底：即使外部样式表某条规则失效，也能真正展开/收起。
+    // 注意：本 WebView 里 CSS 的 vh 单位会解析成 0，所以这里必须算成 px 再写入。
+    if (open) {
+      var maxH = Math.round((W.innerHeight || 640) * 0.42);
+      if (maxH < 220) maxH = 220;
+      S.navScrollLeft = nav.scrollLeft || 0;
+      nav.style.display = 'flex';
+      nav.style.flexWrap = 'wrap';
+      nav.style.overflowX = 'hidden';
+      nav.style.overflowY = 'auto';
+      nav.style.maxHeight = maxH + 'px';
+    } else {
+      nav.style.display = '';
+      nav.style.flexWrap = '';
+      nav.style.overflowX = '';
+      nav.style.overflowY = '';
+      nav.style.maxHeight = '';
+      try { nav.scrollTop = 0; } catch (e) { }
+      // 收起时把横向位置直接拉回当前题（不能走 scroll-behavior:smooth，否则会看到
+      // 从第 1 题滑到当前题的动画）
+      centerNavInstant(S.active);
+    }
+    var btn = byId('dnd-nav-open');
+    if (btn) btn.classList.toggle('is-on', !!open);
+    measureTops();
+  }
+
+  /** 立即把横向题号条居中到指定题（无动画）。 */
+  function centerNavInstant(idx) {
+    var nav = byId('dnd-nav');
+    if (!nav) return;
+    var r = S && S.recs ? S.recs[idx] : null;
+    var chip = r && r.ui && r.ui.nav;
+    if (!chip) return;
+    try {
+      var cr = chip.getBoundingClientRect();
+      var nr = nav.getBoundingClientRect();
+      var left = nav.scrollLeft + (cr.left - nr.left) - (nav.clientWidth - cr.width) / 2;
+      if (left < 0) left = 0;
+      var old = nav.style.scrollBehavior;
+      nav.style.scrollBehavior = 'auto';
+      nav.scrollLeft = left;
+      if (old) nav.style.scrollBehavior = old; else nav.style.scrollBehavior = '';
+    } catch (e) { }
+  }
+
+  var navCollapseTimer = 0;
+
+  /**
+   * 展开/收起多行题号。
+   * 收起必须**带动画**：直接去掉展开样式会让内容瞬间变成单行、高度直接跳到底，
+   * 看起来就是「没有收起动画」。这里保留多行布局，把 max-height 从当前高度过渡到单行高度，
+   * 动画结束后再撤展开样式。instant=true 时用于「跳题/提交」这类需要立刻拿到最终高度的场景。
+   */
+  function setNavExpanded(open, instant) {
+    var st = byId('dnd-sticky');
+    if (!st) return;
+    clearTimeout(navCollapseTimer);
+    if (open) {
+      st.classList.add('is-navopen');
+      applyNavLayout(true);
+      // 展开后把当前题所在位置滚到题号区域中部
+      setTimeout(function () {
+        try {
+          var nav = byId('dnd-nav');
+          var r = S.recs[S.active];
+          var chip = r && r.ui && r.ui.nav;
+          if (nav && chip) {
+            var top = chip.offsetTop - nav.clientHeight / 2;
+            nav.scrollTop = top > 0 ? top : 0;
+          }
+        } catch (e) { }
+        measureTops();
+      }, 280);
+      return;
+    }
+    if (!st.classList.contains('is-navopen')) return;
+    var nav = byId('dnd-nav');
+    if (instant || !nav) {
+      st.classList.remove('is-navopen');
+      applyNavLayout(false);
+      return;
+    }
+    // 带动画收起：保持多行布局，max-height 从当前高度过渡到单行高度
+    try {
+      var curH = Math.round(nav.getBoundingClientRect().height);
+      nav.style.transition = 'none';
+      nav.style.maxHeight = Math.max(32, curH) + 'px';
+      void nav.offsetHeight;
+      nav.style.transition = '';
+      nav.style.maxHeight = '32px';
+    } catch (e) { }
+    navCollapseTimer = setTimeout(function () {
+      st.classList.remove('is-navopen');
+      applyNavLayout(false);
+    }, 280);
+  }
+
+  function toggleNavExpand() {
+    setNavExpanded(!navExpanded());
+  }
+
+  /* ---------------- 题目跳转（带缓动动画） ---------------- */
+  function pageY(el) {
+    var y = W.scrollY || DOC.documentElement.scrollTop || 0;
+    return el.getBoundingClientRect().top + y;
+  }
+
+  function maxScrollY() {
+    var h = Math.max(
+      DOC.documentElement ? DOC.documentElement.scrollHeight : 0,
+      DOC.body ? DOC.body.scrollHeight : 0
+    );
+    return Math.max(0, h - W.innerHeight);
+  }
+
+  function cancelScrollAnim() {
+    if (S && S.scrollRAF) {
+      try { W.cancelAnimationFrame(S.scrollRAF); } catch (e) { }
+      S.scrollRAF = 0;
+    }
+  }
+
+  function smoothScrollTo(target, dur) {
+    cancelScrollAnim();
+    var start = W.scrollY || DOC.documentElement.scrollTop || 0;
+    var dist = target - start;
+    if (Math.abs(dist) < 4) { try { W.scrollTo(0, target); } catch (e) { } return; }
+    var t0 = 0;
+    function step(t) {
+      if (!t0) t0 = t;
+      var p = Math.min(1, (t - t0) / dur);
+      var e = 1 - Math.pow(1 - p, 3);
+      try { W.scrollTo(0, Math.round(start + dist * e)); } catch (err) { }
+      if (p < 1) {
+        S.scrollRAF = W.requestAnimationFrame(step);
+      } else {
+        S.scrollRAF = 0;
+        measureTops();
+      }
+    }
+    S.scrollRAF = W.requestAnimationFrame(step);
+  }
+
+  /**
+   * 跳到指定题。animate=false 时即时定位（用于首屏/内部校准）。
+   * keepNav=true 时保持题号条展开（提交弹层的「去补答」用它：跳完还能接着点别的题号）。
+   * 定位后 520ms 内锁住滚动监听，避免过渡过程中高亮闪到前后题。
+   */
+  function jumpTo(idx, animate, keepNav) {
+    var card = byId('dnd-q-' + idx);
+    if (!card) return;
+    if (!keepNav && navExpanded()) setNavExpanded(false, true);
+    var stickyH = spyState.sticky || 84;
+    var target = Math.min(maxScrollY(), Math.max(0, pageY(card) - stickyH - 8));
+    S.jumpLock = Date.now() + 520;
+    S.active = idx;
+    paintActive();
+    centerNav(idx);
+    if (animate === false) {
+      try { W.scrollTo(0, target); } catch (e) { }
+      measureTops();
+    } else {
+      smoothScrollTo(target, 300);
+    }
+    setTimeout(function () {
+      measureTops();
+      S.active = idx;
+      paintActive();
+      centerNav(idx);
+    }, 360);
   }
 
   /* ---------------- 事件绑定 ---------------- */
@@ -549,6 +1255,8 @@
         paintChoice(r);
         paintDone(r, undefined);
         updateProgress();
+        // 选择题作答后把该题卡片平滑上移到顶部（与从题号选择器跳转一致，M82）
+        setTimeout(function () { if (S) jumpTo(r.idx, true); }, 80);
       });
     });
   }
@@ -564,10 +1272,17 @@
         syncEssay(r);
         paintDone(r);
         updateProgress();
-      }, 260);
+        invalidateTops();
+      }, SYNC_DELAY);
+    });
+    body.addEventListener('blur', function () {
+      if (ed) ed.classList.remove('is-focus');
+      clearTimeout(timer);
+      syncEssay(r);
+      paintDone(r);
+      updateProgress();
     });
     body.addEventListener('focus', function () { if (ed) ed.classList.add('is-focus'); });
-    body.addEventListener('blur', function () { if (ed) ed.classList.remove('is-focus'); });
     body.addEventListener('paste', function (ev) {
       try {
         var t = (ev.clipboardData || W.clipboardData).getData('text/plain');
@@ -579,6 +1294,7 @@
     if (bar) {
       qsa('button', bar).forEach(function (btn) {
         btn.addEventListener('mousedown', function (ev) { ev.preventDefault(); });
+        btn.addEventListener('pointerdown', function (ev) { ev.preventDefault(); });   // 不抢编辑区焦点（键盘不闪）
         btn.addEventListener('click', function (ev) {
           ev.preventDefault();
           var cmd = btn.getAttribute('data-cmd');
@@ -587,11 +1303,43 @@
             try { body.focus(); DOC.execCommand(cmd, false, null); } catch (e) { }
             syncEssay(r);
             editorCount(r);
+            paintDone(r);
+            updateProgress();
           } else if (act === 'image') {
             saveRange(r);
             pickImage(r);
+          } else if (act === 'file') {
+            saveRange(r);
+            pickFile(r);
+          } else if (act === 'more') {
+            openTools(r);
           }
         });
+      });
+    }
+    if (r.ui.atts) {
+      r.ui.atts.addEventListener('click', function (ev) {
+        var del = ev.target.closest ? ev.target.closest('[data-del]') : null;
+        if (del) {
+          ev.preventDefault();
+          var i = parseInt(del.getAttribute('data-del'), 10);
+          if (r.att && r.att[i]) {
+            r.att.splice(i, 1);
+            renderAtts(r);
+            syncEssay(r);
+            editorCount(r);
+            paintDone(r);
+            updateProgress();
+          }
+          return;
+        }
+        var chip = ev.target.closest ? ev.target.closest('.dnd-attach') : null;
+        if (chip) {
+          ev.preventDefault();
+          var idx = parseInt(chip.getAttribute('data-i'), 10);
+          var a = r.att && r.att[idx];
+          if (a && !a.uploading) previewAttach(a);
+        }
       });
     }
     // 初始字数
@@ -607,91 +1355,268 @@
           syncBlank(r, b);
           paintDone(r);
           updateProgress();
-        }, 280);
+        }, BLANK_DELAY);
       });
     });
   }
 
   function bindNav() {
     var nav = byId('dnd-nav');
-    if (!nav) return;
-    nav.addEventListener('click', function (ev) {
-      var t = ev.target.closest ? ev.target.closest('.dnd-nav-item') : null;
-      if (!t) return;
-      var idx = parseInt(t.getAttribute('data-q'), 10);
-      var card = byId('dnd-q-' + idx);
-      if (card) {
-        try { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
-        catch (e) { card.scrollIntoView(); }
-      }
-    });
+    if (nav) {
+      nav.addEventListener('click', function (ev) {
+        var t = ev.target.closest ? ev.target.closest('.dnd-nav-item') : null;
+        if (!t) return;
+        // 提交确认层开着时点题号：先收弹层再跳转（题号条在灰罩之上，所以点得到）
+        var sh = byId('dnd-sheet');
+        if (sh && !sh.hidden) hideSubmitUI();
+        jumpTo(parseInt(t.getAttribute('data-q'), 10), true);
+      });
+    }
+    // 「题号」按钮：touchstart + click 双绑定（WebView 里有时 click 会被手势/滚动吃掉），
+    // 并用时间戳去重，保证一次点按只切换一次；进度文字也可点（更大的命中区）。
+    var open = byId('dnd-nav-open');
+    if (open) {
+      var lastToggle = 0;
+      var onToggle = function (ev) {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        var now = Date.now();
+        if (now - lastToggle < 350) return;
+        lastToggle = now;
+        toggleNavExpand();
+      };
+      try {
+        open.addEventListener('touchstart', onToggle, { passive: false });
+      } catch (e) { }
+      open.addEventListener('click', onToggle);
+      var prog = byId('dnd-prog');
+      if (prog) prog.addEventListener('click', onToggle);
+    }
   }
 
-  var spyLock = false;
+  /* ---------------- 滚动定位（缓存 offsetTop + rAF 节流） ---------------- */
+  var spyState = { tops: null, sticky: 84, rAF: 0, timer: 0 };
+
+  function measureTops() {
+    if (!S || !S.cards || !S.cards.length) return;
+    var st = byId('dnd-sticky');
+    spyState.sticky = st ? (st.offsetHeight || 84) : 84;
+    var y = W.scrollY || DOC.documentElement.scrollTop || 0;
+    var tops = new Array(S.cards.length);
+    for (var i = 0; i < S.cards.length; i++) {
+      tops[i] = S.cards[i].getBoundingClientRect().top + y;
+    }
+    spyState.tops = tops;
+    spyState.docH = Math.max(
+      DOC.documentElement ? DOC.documentElement.scrollHeight : 0,
+      DOC.body ? DOC.body.scrollHeight : 0
+    );
+    try { DOC.documentElement.style.setProperty('--dnd-sticky-h', spyState.sticky + 'px'); } catch (e) { }
+  }
+
+  function invalidateTops() {
+    if (spyState.timer) clearTimeout(spyState.timer);
+    spyState.timer = setTimeout(function () { spyState.timer = 0; measureTops(); }, 180);
+  }
+
+  function findActive(y) {
+    var tops = spyState.tops;
+    if (!tops || !tops.length) return 0;
+    // 跳转落位时卡片顶端 = 吸顶高 + 8（scroll-margin-top），阈值要略大于它，
+    // 否则刚跳过去会被判成上一题（高亮先闪到前一题）
+    var line = y + spyState.sticky + 16;
+    var lo = 0, hi = tops.length - 1, ans = 0;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (tops[mid] <= line) { ans = mid; lo = mid + 1; } else { hi = mid - 1; }
+    }
+    return ans;
+  }
+
+  function centerNav(idx) {
+    var nav = byId('dnd-nav');
+    if (!nav) return;
+    var r = S.recs[idx];
+    var chip = r && r.ui && r.ui.nav;
+    if (!chip) return;
+    try {
+      var cr = chip.getBoundingClientRect();
+      var nr = nav.getBoundingClientRect();
+      var left = nav.scrollLeft + (cr.left - nr.left) - (nav.clientWidth - cr.width) / 2;
+      if (left < 0) left = 0;
+      if (Math.abs(nav.scrollLeft - left) > 2) nav.scrollLeft = left;
+    } catch (e) { }
+  }
+
+  function paintActive() {
+    if (!S) return;
+    S.recs.forEach(function (r) {
+      if (r.ui && r.ui.nav) r.ui.nav.classList.toggle('is-active', r.idx === S.active);
+    });
+    if (S.navCells) {
+      Object.keys(S.navCells).forEach(function (k) {
+        S.navCells[k].classList.toggle('is-active', parseInt(k, 10) === S.active);
+      });
+    }
+  }
+
   function spy() {
-    if (spyLock || !S || !S.cards.length) return;
-    spyLock = true;
-    W.requestAnimationFrame(function () {
-      spyLock = false;
-      var active = 0;
-      for (var i = 0; i < S.cards.length; i++) {
-        var r = S.cards[i].getBoundingClientRect();
-        if (r.top <= 130) active = i; else break;
-      }
+    if (!S || spyState.rAF) return;
+    spyState.rAF = W.requestAnimationFrame(function () {
+      spyState.rAF = 0;
+      if (!S) return;
+      // 题目跳转动画进行中：不要用滚动位置反推高亮，避免高亮闪到前后题
+      if (S.jumpLock && Date.now() < S.jumpLock) return;
+      // 多行题号展开时吸顶变高，滚动位置反推会算错当前题：保持当前高亮不动
+      if (navExpanded()) return;
+      var y = W.scrollY || DOC.documentElement.scrollTop || 0;
+      var active = findActive(y);
+      // 滚到底部时最后一题可能无法顶到吸顶层下：直接高亮最后一题
+      if (spyState.docH && y + W.innerHeight >= spyState.docH - 4) active = S.cards.length - 1;
       if (active !== S.active) {
         S.active = active;
-        S.recs.forEach(function (r) {
-          if (r.ui.nav) r.ui.nav.classList.toggle('is-active', r.idx === active);
-        });
-        var chip = S.recs[active] && S.recs[active].ui.nav;
-        var nav = byId('dnd-nav');
-        if (chip && nav) {
-          // 只横向滚动题号条本身，绝不能用 scrollIntoView（会把整页滚回去）
-          var left = chip.offsetLeft - (nav.clientWidth - chip.offsetWidth) / 2;
-          left = Math.max(0, Math.round(left));
-          try { nav.scrollTo({ left: left, behavior: 'smooth' }); } catch (e) { nav.scrollLeft = left; }
-        }
+        paintActive();
+        centerNav(active);
       }
     });
   }
 
   function bindScroll() {
     W.addEventListener('scroll', spy, { passive: true });
+    W.addEventListener('resize', invalidateTops);
+    // 用户自己滑动时中断题目跳转动画，避免和手指抢滚动；同时停掉键盘位置守护（否则会跟用户抢滚动）
+    W.addEventListener('touchstart', function () {
+      cancelScrollAnim();
+      if (S && S.imeWatch) { try { clearInterval(S.imeWatch); } catch (e0) { } if (S) S.imeWatch = 0; }
+    }, { passive: true });
+    W.addEventListener('wheel', cancelScrollAnim, { passive: true });
+    if (W.ResizeObserver && S.app) {
+      try {
+        S.ro = new W.ResizeObserver(function () { invalidateTops(); });
+        S.ro.observe(S.app);
+      } catch (e) { }
+    }
   }
 
   /* ---------------- 提交 / 保存 ---------------- */
+  /** 收起软键盘：blur + 原生 InputMethodManager 兜底（个别 ROM 只 blur 收不掉键盘）。 */
+  function hideKeyboardNow() {
+    blurActiveElement();
+    try { if (W.DndBridge && typeof W.DndBridge.hideKeyboard === 'function') W.DndBridge.hideKeyboard(); } catch (e) { }
+  }
+
+  /** 键盘是否还开着（JS 标记 + CSS 变量双保险）。 */
+  function keyboardOpen() {
+    if (S && S.ime > 0) return true;
+    try {
+      var v = String(W.getComputedStyle(DOC.documentElement).getPropertyValue('--dnd-ime') || '').trim();
+      return parseFloat(v) > 0;
+    } catch (e) { return false; }
+  }
+
+  /** 等键盘收干净再执行（键盘开着时提示框会被顶到展开的题号条上，用户反馈「提示被压缩」）。 */
+  function afterKeyboardHidden(fn) {
+    var tries = 0;
+    (function tick() {
+      if (!S) return;
+      if (!keyboardOpen() || tries++ >= 9) {
+        // 再等一小会儿让键盘滑出去：否则提示框会先从键盘后面露出一半
+        setTimeout(function () { if (S) fn(); }, 120);
+        return;
+      }
+      setTimeout(tick, 70);
+    })();
+  }
+
+  /* ---------------- 提交 / 保存 ---------------- */
+  /**
+   * 收起提交确认弹层（网页版：全屏灰罩 + 底部确认面板）：
+   * 面板下滑 + 灰罩淡出 + 多行题号上滑收起——三个动画同为 260ms，动画结束再真正隐藏。
+   */
+  function hideSubmitUI() {
+    var s = byId('dnd-sheet');
+    if (S) clearTimeout(S.sheetHideTimer);
+    if (s && !s.hidden) {
+      s.classList.remove('is-open');
+      if (S) S.sheetHideTimer = setTimeout(function () {
+        var s2 = byId('dnd-sheet');
+        if (s2 && !s2.classList.contains('is-open')) s2.hidden = true;
+        var st2 = byId('dnd-sticky');
+        if (st2) st2.classList.remove('is-submitopen');
+      }, 280);
+    } else {
+      var st0 = byId('dnd-sticky');
+      if (st0) st0.classList.remove('is-submitopen');
+    }
+    // 题号条上滑收起（与面板下滑同 260ms）
+    if (navExpanded()) setNavExpanded(false);
+  }
+
+  /**
+   * 显示提交确认弹层（网页版，最初的样式）：
+   * 全屏灰罩淡入 + 面板上滑；有未答题时题号条**带动画**下滑展开（与面板同 260ms），
+   * 并抬到灰罩之上（不被压暗、一次点击就能跳去补答）。
+   */
+  function openSheet() {
+    var s = byId('dnd-sheet');
+    if (!s || !S) return;
+    clearTimeout(S.sheetHideTimer);
+    var done = 0;
+    S.recs.forEach(function (r) { if (recAnswered(r)) done++; });
+    var unanswered = S.recs.length - done;
+    var t = byId('dnd-sheet-text');
+    if (t) {
+      t.innerHTML = '已答 <b>' + done + '</b> 题，未答 <b>' + unanswered + '</b> 题。' +
+        (unanswered > 0 ? '<br/>已展开全部题号，未答题可直接点题号去补答。' : '') +
+        '<br/>提交后不能修改，确定现在提交吗？';
+    }
+    var st = byId('dnd-sticky');
+    if (unanswered > 0) {
+      if (st) st.classList.add('is-submitopen');
+      setNavExpanded(true);      // 带动画展开（260ms，与面板上滑同步）
+    }
+    s.hidden = false;
+    try { void s.offsetHeight; } catch (e) { }
+    W.requestAnimationFrame(function () {
+      var s2 = byId('dnd-sheet');
+      if (s2 && !s2.hidden) s2.classList.add('is-open');
+    });
+  }
+
+  /** 点「提交」：先收键盘，再弹全屏灰罩 + 确认面板（有未答题时自动展开多行题号）。 */
   function showSheet(show) {
     var s = byId('dnd-sheet');
-    if (!s) return;
-    if (show) {
-      var done = 0;
-      S.recs.forEach(function (r) { if (recAnswered(r)) done++; });
-      var t = byId('dnd-sheet-text');
-      if (t) {
-        t.innerHTML = '已答 <b>' + done + '</b> 题，未答 <b>' + (S.recs.length - done) + '</b> 题。' +
-          '<br/>提交后不能修改，确定现在提交吗？';
-      }
-      s.hidden = false;
+    if (!s || !S) return;
+    clearTimeout(S.sheetTimer);
+    if (!show) { hideSubmitUI(); return; }
+    hideKeyboardNow();
+    if (keyboardOpen()) {
+      S.sheetTimer = setTimeout(function () { afterKeyboardHidden(openSheet); }, 60);
     } else {
-      s.hidden = true;
+      openSheet();
     }
   }
 
   function pageHas(fn) { try { return typeof W[fn] === 'function'; } catch (e) { return false; } }
 
+  /** 保存成功后把当前内容记为「已保存基线」：之后再退出就不会再弹「是否保存」。 */
+  function markSaved() {
+    try { if (S) S.snap = snapshot(); } catch (e) { }
+  }
+
   function doSave() {
     flushAll();
     try {
-      if (pageHas('saveWork')) { W.saveWork(); log('新前端 保存：调用页面 saveWork'); return true; }
+      if (pageHas('saveWork')) { W.saveWork(); markSaved(); log('新前端 保存：调用页面 saveWork'); return true; }
       var a = DOC.querySelector('a[onclick*="saveWork"]');
-      if (a) { a.click(); log('新前端 保存：点页面按钮'); return true; }
+      if (a) { a.click(); markSaved(); log('新前端 保存：点页面按钮'); return true; }
     } catch (e) { log('新前端 保存异常 ' + e); }
     return false;
   }
 
   function doSubmit() {
     flushAll();
-    showSheet(false);
+    hideSubmitUI();
+    if (navExpanded()) setNavExpanded(false, true);
     try {
       if (pageHas('submitValidate')) { W.submitValidate(); log('新前端 提交：调用页面 submitValidate'); return true; }
       var a = DOC.querySelector('a[onclick*="submitValidate"]');
@@ -711,6 +1636,33 @@
     if (cancel) cancel.addEventListener('click', function () { showSheet(false); });
     var mask = DOC.querySelector('#dnd-sheet .dnd-sheet-mask');
     if (mask) mask.addEventListener('click', function () { showSheet(false); });
+
+    // 内联更多工具条（随编辑区展开）
+    var toolsRow = byId('dnd-toolsrow');
+    if (toolsRow) {
+      toolsRow.addEventListener('mousedown', function (ev) { ev.preventDefault(); });
+      toolsRow.addEventListener('pointerdown', function (ev) { ev.preventDefault(); });   // 不抢编辑区焦点
+      toolsRow.addEventListener('click', function (ev) {
+        var t = ev.target.closest ? ev.target.closest('[data-tool]') : null;
+        if (t) { ev.preventDefault(); applyTool(t.getAttribute('data-tool')); return; }
+        var c = ev.target.closest ? ev.target.closest('[data-color]') : null;
+        if (c) {
+          ev.preventDefault();
+          applyTool('color', c.getAttribute('data-color'));
+          markToolColor(c.getAttribute('data-color'));   // 选中环：避免「点了没反应」的错觉（M85）
+          return;
+        }
+      });
+    }
+    // 点编辑区正文时收起工具条，给正文腾空间
+    var appBox = byId('dnd-app');
+    if (appBox) appBox.addEventListener('click', function (ev) {
+      var row = byId('dnd-toolsrow');
+      if (!row || row.hidden || !row.classList.contains('is-open')) return;
+      if (ev.target.closest && (ev.target.closest('#dnd-toolsrow') || ev.target.closest('.dnd-edbar') || ev.target.closest('.dnd-edbody'))) return;
+      closeTools();
+    });
+
     // 不支持的题型：退回原页面
     var app = byId('dnd-app');
     if (app) app.addEventListener('click', function (ev) {
@@ -740,11 +1692,16 @@
 
   /* ---------------- 构建 / 装配 ---------------- */
   function build(m) {
-    S = { m: m, recs: m.all, cards: [], done: {}, active: 0, snap: '', ready: false };
+    S = {
+      m: m, recs: m.all, cards: [], done: {}, active: 0, snap: '', ready: false,
+      navCells: null, toolsFor: null, scrollRAF: 0, jumpLock: 0,
+      toolsGrow: 0, toolsBaseH: 0, toolsPanelH: 0, navScrollLeft: 0, toolColor: '',
+      sheetTimer: 0, sheetHideTimer: 0
+    };
     DOC.documentElement.classList.add('dnd-ps');
     var app = DOC.createElement('div');
     app.id = 'dnd-app';
-    app.innerHTML = heroHTML(m) + stickyHTML(m) + listHTML(m) + sheetHTML() + fabHTML();
+    app.innerHTML = heroHTML(m) + stickyHTML(m) + listHTML(m) + sheetHTML() + toolsHTML() + fabHTML();
     DOC.body.appendChild(app);
     S.app = app;
 
@@ -776,6 +1733,7 @@
         r.ui.bar = qsa('.dnd-edbar', r.ui.card)[0];
         r.ui.body = qsa('.dnd-edbody', r.ui.card)[0];
         r.ui.cnt = qsa('[data-cnt]', r.ui.card)[0];
+        r.ui.atts = qsa('.dnd-atts', r.ui.card)[0];
         r.ui.up = qsa('.dnd-up', r.ui.card)[0];
         bindEssay(r);
         paintDone(r);
@@ -785,12 +1743,32 @@
     bindScroll();
     bindActions();
     updateProgress();
+    lazyImages(app);
+    measureTops();
+    syncStickyVar();
     spy();
 
     // 编辑完成状态变化后重算进度
     S.recs.forEach(function (r) {
       if (r.kind === 'choice') r.ui.card.classList.toggle('is-done', recAnswered(r));
     });
+  }
+
+  /** 题干/选项图片懒加载（软层渲染下减少首屏解码与绘制）。 */
+  function lazyImages(root) {
+    try {
+      qsa('img', root).forEach(function (img) {
+        if (!img.getAttribute('loading')) img.setAttribute('loading', 'lazy');
+        if (!img.getAttribute('decoding')) img.setAttribute('decoding', 'async');
+      });
+    } catch (e) { }
+  }
+
+  function syncStickyVar() {
+    try {
+      var st = byId('dnd-sticky');
+      if (st) DOC.documentElement.style.setProperty('--dnd-sticky-h', st.offsetHeight + 'px');
+    } catch (e) { }
   }
 
   /* ---------------- 填充页面里已有的答案 ---------------- */
@@ -814,6 +1792,9 @@
       try { W.scrollTo(0, 0); } catch (e) { }
       S.snap = snapshot();
       S.ready = true;
+      measureTops();
+      syncStickyVar();
+      paintActive();
       log('新前端 就绪 题=' + S.recs.length + ' 用时=' + el + 'ms');
     }
     step();
@@ -821,8 +1802,11 @@
 
   function applyEssay(r, html) {
     if (!r.ui || !r.ui.body) return;
-    r.ui.body.innerHTML = emptyHTML(html) ? '' : String(html || '');
-    r.ui.lastHtml = normalizeHTML(r.ui.body);
+    var sp = splitEssayHTML(html);
+    r.att = sp.atts;
+    r.ui.body.innerHTML = emptyHTML(sp.html) ? '' : String(sp.html || '');
+    renderAtts(r);
+    r.ui.lastHtml = ueEssayHTML(r);
     editorCount(r);
     paintDone(r);
     updateProgress();
@@ -875,19 +1859,208 @@
   };
   D.flush = function () { try { flushAll(); return true; } catch (e) { return false; } };
   D.theme = function (dark) { applyTheme(dark); };
+  /** 调试用：最近一次键盘避让的计算过程。 */
+  D.dbg = function () { return S ? S.dbg || null : null; };
+
+  /**
+   * 键盘弹出/收起时：维护页面底部预留空间，并把焦点编辑区滚到键盘上方。
+   * imeCssPx = 键盘目标高度（CSS px；收起传 0）；animate=false 只做校准（偏差大才瞬移）。
+   * durMs = 键盘动画时长（来自系统 WindowInsetsAnimation，用来让滚动/工具条动画同速，M83）。
+   * 位置原则（M81）：答题框**底边贴着键盘顶**（留 8px），不再居中留大间隔。
+   */
+  D.ensureCaretVisible = function (imeCssPx, animate, durMs) {
+    try {
+      if (!S || !S.ready) return false;
+      var dur = Math.round(Number(durMs) || 0);
+      if (!dur) dur = 280;
+      dur = Math.max(160, Math.min(600, dur));
+      S.imeAnimDur = dur;
+      var ime = Math.max(0, Math.round(Number(imeCssPx) || 0));
+      // 工具条随键盘上/下移动：用 transform 平移（不改 layout），时长曲线与页面滚动一致（M85）。
+      // 键盘收尾校准（animate=false）时先关掉过渡：否则估算值→真实值的小修正也会拖 250ms，
+      // 看起来像工具条在「抽搐」。
+      var toolsRowT = byId('dnd-toolsrow');
+      var toolsOpenT = !!(toolsRowT && S.toolsFor && !toolsRowT.hidden);
+      if (toolsRowT) {
+        if (animate === false) {
+          toolsRowT.style.transition = 'none';
+          clearTimeout(S.toolsTransTimer);
+          S.toolsTransTimer = setTimeout(function () {
+            try { if (S) setToolsTransition(S.imeAnimDur); } catch (e) { }
+          }, 80);
+        } else if (toolsOpenT) {
+          setToolsTransition(dur);
+        }
+      }
+      if (!ime) {
+        // 键盘收起：工具条失去依附对象，直接淡出收起（M85，避免一条空白工具条贴在屏幕底部）
+        if (toolsOpenT) {
+          var rowH = toolsRowT;
+          rowH.classList.remove('is-open');
+          S.toolsFor = null;
+          S.toolsPanelH = 0;
+          setTimeout(function () {
+            if (!rowH.classList.contains('is-open')) rowH.hidden = true;
+          }, 260);
+          invalidateTops();
+        }
+        // 先把滚出预留空间的部分缓动退回，再撤掉底部预留（否则直接闪回）
+        if (S.ime > 0) {
+          var oldIme = S.ime;
+          var docH0 = Math.max(
+            DOC.documentElement ? DOC.documentElement.scrollHeight : 0,
+            DOC.body ? DOC.body.scrollHeight : 0
+          );
+          var newMax = Math.max(0, docH0 - oldIme - W.innerHeight);
+          var cur0 = W.scrollY || DOC.documentElement.scrollTop || 0;
+          S.ime = 0;
+          clearTimeout(S.imeTimer);
+          if (cur0 > newMax + 2) {
+            smoothScrollTo(newMax, dur);
+            S.imeTimer = setTimeout(function () {
+              try { DOC.documentElement.style.setProperty('--dnd-ime', '0px'); } catch (e) { }
+              invalidateTops();
+            }, dur + 40);
+          } else {
+            S.imeTimer = setTimeout(function () {
+              try { DOC.documentElement.style.setProperty('--dnd-ime', '0px'); } catch (e) { }
+              invalidateTops();
+            }, 40);
+          }
+        }
+        return false;
+      }
+      clearTimeout(S.imeTimer);
+      // 底部预留键盘高度：最后一题也有足够滚动空间顶到键盘上方
+      if (S.ime !== ime) {
+        S.ime = ime;
+        try { DOC.documentElement.style.setProperty('--dnd-ime', ime + 'px'); } catch (e) { }
+        invalidateTops();
+      }
+      var el = DOC.activeElement;
+      if (!el || !el.closest) return false;
+      // 简答编辑区按整块滚；填空题按「填空行」滚（带一点题干上下文）；其它输入框按自身滚
+      var box = el.closest('.dnd-ed') || el.closest('.dnd-blank') || el;
+      if (!box) return false;
+      var sticky = byId('dnd-sticky');
+      var top = (sticky ? sticky.offsetHeight : 84) + 10;
+      // 工具条悬浮在键盘上方时，答题框要让到工具条上面（M84）
+      var toolsRow = toolsRowT;
+      var toolsOpen = toolsOpenT;
+      var toolsExtra = 0;
+      if (toolsOpen) {
+        try {
+          var ph = toolsRow.offsetHeight || 0;
+          if (ph > 40) S.toolsPanelH = ph + 12;
+        } catch (e0) { }
+        toolsExtra = (S.toolsPanelH || 0) + 8;
+      }
+      var visibleBottom = W.innerHeight - ime - 8 - toolsExtra;
+      if (visibleBottom - top < 120) return false;
+      var rect = box.getBoundingClientRect();
+      var y = pageY(box);
+      var h = rect.height;
+      var avail = visibleBottom - top;
+      var target;
+      if (h <= avail * 0.92) {
+        target = y + h - visibleBottom;           // 底边贴着键盘顶（无间隔）
+      } else {
+        target = y - top - 6;                     // 超高编辑框：顶部对齐可见区
+      }
+      target = Math.max(0, Math.min(maxScrollY(), target));
+      var cur = W.scrollY || DOC.documentElement.scrollTop || 0;
+      S.dbg = {
+        ime: ime, top: top, visibleBottom: visibleBottom, toolsExtra: toolsExtra, toolsOpen: toolsOpen,
+        h: Math.round(h), y: Math.round(y), target: Math.round(target), cur: Math.round(cur),
+        maxScroll: Math.round(maxScrollY()), animate: animate, avail: Math.round(avail),
+        branch: (h <= avail * 0.92) ? 'bottom' : 'top',
+        box: (box.className || box.tagName || '')
+      };
+      if (animate === false) {
+        // 校准：懒加载图片等会让上方内容高度变化，重新核对一次位置
+        var diff = Math.abs(target - cur);
+        if (diff > 24) {
+          if (diff <= 140) {
+            smoothScrollTo(target, 140);
+          } else {
+            cancelScrollAnim();
+            try { W.scrollTo(0, target); } catch (e2) { }
+            measureTops();
+          }
+        }
+        return true;
+      }
+      S.jumpLock = Date.now() + dur + 160;
+      smoothScrollTo(target, dur);
+      // 滚完再校准两次：懒加载图片/工具条定位会让上方布局轻微变化（M84）
+      setTimeout(function () {
+        try { D.ensureCaretVisible(ime, false, dur); } catch (e4) { }
+      }, dur + 150);
+      setTimeout(function () {
+        try { D.ensureCaretVisible(ime, false, dur); } catch (e5) { }
+      }, dur + 520);
+      startCaretWatch(ime);
+      log('新前端 键盘避让 ime=' + ime + ' → ' + Math.round(target) + ' dur=' + dur + ' tools=' + toolsExtra);
+      return true;
+    } catch (e) { return false; }
+  };
+  /**
+   * 键盘/工具条展开后 1.8s 内持续守护编辑区位置：懒加载图片会让上方内容变高，
+   * 编辑区可能被逐渐挤到工具条/键盘下面，这里检测到偏移就直接补齐（M84）。
+   */
+  function startCaretWatch(ime) {
+    if (!S) return;
+    if (S.imeWatch) { clearInterval(S.imeWatch); S.imeWatch = 0; }
+    var until = Date.now() + 1800;
+    S.imeWatch = setInterval(function () {
+      if (!S || Date.now() > until || S.ime !== ime) {
+        try { clearInterval(S.imeWatch); } catch (e) { }
+        if (S) S.imeWatch = 0;
+        return;
+      }
+      try {
+        var el = DOC.activeElement;
+        if (!el || !el.closest) return;
+        var box = el.closest('.dnd-ed') || el.closest('.dnd-blank') || el;
+        if (!box) return;
+        var sticky = byId('dnd-sticky');
+        var top = (sticky ? sticky.offsetHeight : 84) + 10;
+        var toolsRow = byId('dnd-toolsrow');
+        var toolsOpen = !!(S.toolsFor && toolsRow && !toolsRow.hidden);
+        var toolsExtra = toolsOpen ? ((S.toolsPanelH || 0) + 8) : 0;
+        var visibleBottom = W.innerHeight - ime - 8 - toolsExtra;
+        var r = box.getBoundingClientRect();
+        var delta = r.bottom - visibleBottom;
+        if (delta > 6 && delta < 320 && r.height <= (visibleBottom - top) * 0.92) {
+          // 小幅补齐用平滑滚动（直接 scrollTo 会让用户觉得「滑动卡一下」）
+          smoothScrollTo(Math.round((W.scrollY || DOC.documentElement.scrollTop || 0) + delta), 120);
+        }
+      } catch (e3) { }
+    }, 150);
+  }
+
   D.destroy = function () {
     try {
+      cancelScrollAnim();
+      if (S && S.imeWatch) { try { clearInterval(S.imeWatch); } catch (e0) { } }
+      var row = byId('dnd-toolsrow'); if (row && row.parentNode) row.parentNode.removeChild(row);
       var app = byId('dnd-app'); if (app && app.parentNode) app.parentNode.removeChild(app);
       var bar = byId('dnd-exit-orig'); if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
       var css = byId('dnd-ps-css'); if (css && css.parentNode) css.parentNode.removeChild(css);
       DOC.documentElement.classList.remove('dnd-ps', 'dnd-dark', 'dnd-original');
+      DOC.documentElement.style.removeProperty('--dnd-sticky-h');
+      if (S && S.ro) { try { S.ro.disconnect(); } catch (e) { } }
       S = null;
     } catch (e) { }
   };
 
-  /* 兼容旧页面跳转逻辑：保持同窗口导航 */
+  /* 兼容旧页面跳转逻辑：保持同窗口导航；window.open 返回一个假 window，
+     避免页面脚本 window.open(...).location 直接抛错（附件/图片预览会走这条路）。 */
   W.processOpenUrl = function (u) { if (u && /^https?:/i.test(u)) W.location.href = u; };
-  W.open = function (u) { if (u && /^https?:/i.test(u)) W.location.href = u; return null; };
+  W.open = function (u) {
+    if (u && /^https?:/i.test(u)) { try { W.location.href = u; } catch (e) { } }
+    return { location: { href: u || '' }, closed: false, focus: function () { }, close: function () { } };
+  };
   W.close = function () { try { DndBridge.exitDetail(); } catch (e) { } };
 
   log('新前端 脚本已注入');

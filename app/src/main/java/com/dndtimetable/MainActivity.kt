@@ -76,6 +76,9 @@ class MainActivity : ComponentActivity() {
      */
     private var imeSettleRunnable: Runnable? = null
 
+    /** 键盘动画上一帧高度：用于在**收起动画第一帧**就判断"正在收起"（M82） */
+    private var lastProgressIme = 0
+
     private fun installImeSettleListener() {
         ViewCompat.setWindowInsetsAnimationCallback(
             window.decorView,
@@ -85,12 +88,49 @@ class MainActivity : ComponentActivity() {
                     runningAnimations: MutableList<WindowInsetsAnimationCompat>
                 ): WindowInsetsCompat {
                     val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-                    if (ime > 0 || ImeSettledState.bottomPx.value > 0) scheduleImeSettle()
+                    val prev = lastProgressIme
+                    lastProgressIme = ime
+                    // 记下本次键盘动画时长（M83：页面滚动/工具条展开与键盘同速）
+                    for (a in runningAnimations) {
+                        if (a.typeMask and WindowInsetsCompat.Type.ime() != 0) {
+                            val d = a.durationMillis.toInt()
+                            if (d > 0 && ImeSettledState.imeAnimDurationMs.value != d) {
+                                ImeSettledState.imeAnimDurationMs.value = d
+                            }
+                            break
+                        }
+                    }
+                    if (ime == 0) {
+                        // 收起结束
+                        if (ImeSettledState.imeTargetPx.value != 0) ImeSettledState.imeTargetPx.value = 0
+                        scheduleImeSettle()
+                    } else if (ime > prev + 1) {
+                        // 弹出：动画一开始就用估算目标高度让页面同时滚动避让（M80）
+                        if (ImeSettledState.imeTargetPx.value == 0) {
+                            val estimate = if (ImeSettledState.lastImePx.value > 0) {
+                                ImeSettledState.lastImePx.value
+                            } else {
+                                (resources.displayMetrics.heightPixels * 0.38f).toInt()
+                            }
+                            ImeSettledState.imeTargetPx.value = estimate
+                        }
+                        scheduleImeSettle()
+                    } else if (ime < prev - 1) {
+                        // 收起：第一帧就通知页面，让页面下滑与键盘下滑**同时**开始（M82）
+                        if (ImeSettledState.imeTargetPx.value != 0) ImeSettledState.imeTargetPx.value = 0
+                        scheduleImeSettle()
+                    } else {
+                        scheduleImeSettle()
+                    }
                     return insets
                 }
 
                 override fun onEnd(animation: WindowInsetsAnimationCompat) {
                     if (animation.typeMask and WindowInsetsCompat.Type.ime() == 0) return
+                    val ime = ViewCompat.getRootWindowInsets(window.decorView)
+                        ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+                    if (ime <= 0) ImeSettledState.imeTargetPx.value = 0
+                    lastProgressIme = ime
                     scheduleImeSettle()
                 }
             }
@@ -103,6 +143,11 @@ class MainActivity : ComponentActivity() {
             val imeBottom = ViewCompat.getRootWindowInsets(window.decorView)
                 ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
             ImeSettledState.bottomPx.value = imeBottom
+            if (imeBottom > 0) {
+                ImeSettledState.lastImePx.value = imeBottom
+            } else {
+                lastProgressIme = 0
+            }
         }.also { imeSettleRunnable = it }
         window.decorView.removeCallbacks(runnable)
         window.decorView.postDelayed(runnable, 150)

@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -1084,7 +1085,8 @@ private class DndJsBridge(
     private val currentUrl: () -> String,
     private val onLog: (String) -> Unit,
     private val onToast: (String) -> Unit,
-    private val onExit: () -> Unit
+    private val onExit: () -> Unit,
+    private val onHideKeyboard: () -> Unit
 ) {
     private fun trusted(): Boolean = currentUrl().contains("chaoxing.com")
 
@@ -1105,6 +1107,13 @@ private class DndJsBridge(
     fun exitDetail() {
         if (!trusted()) return
         onExit()
+    }
+
+    /** 收起软键盘（提交确认弹层用：先等键盘收干净再显示）。 */
+    @JavascriptInterface
+    fun hideKeyboard() {
+        if (!trusted()) return
+        onHideKeyboard()
     }
 }
 
@@ -1504,7 +1513,14 @@ fun HomeworkScreen(
         if (!detailMode) return
         val wv = webRef
         val u = wv?.url.orEmpty()
-        val answerPage = u.contains("/work/dowork") || u.contains("/work/task") || u.contains("/work/preview")
+        val answerPage = u.contains("/work/dowork") || u.contains("/work/task") || u.contains("/work/preview") ||
+            u.contains("/work/prompt")
+        // 附件/外链等非作答页：返回键先回到作答页，不整个退出作业
+        if (!answerPage && wv != null && wv.canGoBack()) {
+            wv.stopLoading()
+            wv.goBack()
+            return
+        }
         if (answerPage && wv != null) {
             wv.evaluateJavascript("window.__dndBridge ? window.__dndBridge.isDirty() : true") { raw ->
                 val dirty = raw?.trim()?.trim('"') == "true"
@@ -1588,16 +1604,29 @@ fun HomeworkScreen(
         if (!detailMode) openVerification()
     }
 
-    // 键盘弹出：不改 WebView 高度（避免键盘上方出现一条背景层盖住内容），
-    // 只把当前获得焦点的输入框/编辑器滚到屏幕中间（WebView 整体在键盘下方仍保持原有布局）。
-    LaunchedEffect(imeBottomPx, detailMode) {
-        if (!detailMode || imeBottomPx <= 0) return@LaunchedEffect
-        val js = "(function(){try{var a=document.activeElement;if(!a)return;" +
+    // 键盘弹出：不改 WebView 高度（避免键盘上方出现一条背景层盖住内容）。
+    // 键盘动画开始即拿到估算目标高度：页面与键盘同时滚动避让（M80）；收起时清掉底部预留空间。
+    val imeTargetPx by ImeSettledState.imeTargetPx
+    LaunchedEffect(imeTargetPx, ImeSettledState.imeAnimDurationMs.value, detailMode, webRef) {
+        if (!detailMode) return@LaunchedEffect
+        val wv = webRef ?: return@LaunchedEffect
+        val cssIme = (imeTargetPx / context.resources.displayMetrics.density).toInt()
+        val dur = ImeSettledState.imeAnimDurationMs.value
+        val js = "(function(){try{" +
+            "if(window.__dndBridge&&window.__dndBridge.ensureCaretVisible){" +
+            "window.__dndBridge.ensureCaretVisible($cssIme,true,$dur);return;}" +
+            "if(" + cssIme + "<=0)return;" +
+            "var a=document.activeElement;if(!a)return;" +
             "if(a.tagName==='IFRAME'){a.scrollIntoView({block:'center'});return;}" +
             "if(a.scrollIntoView)a.scrollIntoView({block:'center'});}catch(e){}})()"
-        delay(250)
-        runCatching { webRef?.evaluateJavascript(js, null) }
-        delay(350)
+        runCatching { wv.evaluateJavascript(js, null) }
+    }
+    // 键盘动画结束后用最终高度校准一次（估算偏差大才瞬移，避免二次跳动）
+    LaunchedEffect(imeBottomPx, detailMode) {
+        if (!detailMode || imeBottomPx <= 0) return@LaunchedEffect
+        val cssIme = (imeBottomPx / context.resources.displayMetrics.density).toInt()
+        val js = "(function(){try{if(window.__dndBridge&&window.__dndBridge.ensureCaretVisible)" +
+            "window.__dndBridge.ensureCaretVisible($cssIme,false,0);}catch(e){}})()"
         runCatching { webRef?.evaluateJavascript(js, null) }
     }
 
@@ -1642,12 +1671,22 @@ fun HomeworkScreen(
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val self = this
         addJavascriptInterface(
             DndJsBridge(
                 currentUrl = { urlHolder.value },
                 onLog = { msg -> AppLog.a("作业桥 ${msg.take(2000)}") },
                 onToast = { msg -> mainHandler.post { toast(msg.take(80)) } },
-                onExit = { mainHandler.post { if (detailMode) exitDetail(true) } }
+                onExit = { mainHandler.post { if (detailMode) exitDetail(true) } },
+                onHideKeyboard = {
+                    mainHandler.post {
+                        runCatching {
+                            val imm = ctx.getSystemService(android.content.Context.INPUT_METHOD_SERVICE)
+                                as? android.view.inputmethod.InputMethodManager
+                            imm?.hideSoftInputFromWindow(self.windowToken, 0)
+                        }
+                    }
+                }
             ),
             "DndBridge"
         )
@@ -1673,11 +1712,32 @@ fun HomeworkScreen(
                 val multiple = params?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
                 AppLog.a("作业 fileChooser mime=$mime capture=${params?.isCaptureEnabled == true} multiple=$multiple")
                 pendingCaptureFile = null
-                pickPrompt = PickPrompt(
-                    kind = if (mime.startsWith("image/")) "image" else "file",
-                    mime = mime,
-                    multiple = multiple
-                )
+                // 先收起键盘并让网页失焦：否则「选择来源」面板会从键盘上方（屏幕中间）滑出，
+                // 关闭面板后已收起的键盘还会再弹回来（2026-10-25 用户反馈）
+                runCatching {
+                    val imm = ctx.getSystemService(android.content.Context.INPUT_METHOD_SERVICE)
+                        as? android.view.inputmethod.InputMethodManager
+                    imm?.hideSoftInputFromWindow(webView.windowToken, 0)
+                    (ctx as? Activity)?.currentFocus?.let { imm?.hideSoftInputFromWindow(it.windowToken, 0) }
+                    webView.clearFocus()
+                    webView.evaluateJavascript(
+                        "(function(){try{var a=document.activeElement;if(a&&a.blur)a.blur();}catch(e){}})()",
+                        null
+                    )
+                }
+                // 等键盘收起动画基本结束再出面版，避免面板从屏幕中间往下滑
+                webView.postDelayed({
+                    if (detailMode) {
+                        pickPrompt = PickPrompt(
+                            kind = if (mime.startsWith("image/")) "image" else "file",
+                            mime = mime,
+                            multiple = multiple
+                        )
+                    } else {
+                        fileChooserCallback?.onReceiveValue(null)
+                        fileChooserCallback = null
+                    }
+                }, 180)
                 return true
             }
 
@@ -2002,6 +2062,7 @@ fun HomeworkScreen(
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             dragHandle = null,
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
         ) {
             SheetTitle(if (prompt.kind == "file") "选择文件" else "选择图片来源")
@@ -2024,6 +2085,7 @@ fun HomeworkScreen(
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             dragHandle = null,
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
         ) {
             SheetTitle("是否退出答题？")

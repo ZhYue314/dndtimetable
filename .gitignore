@@ -2,6 +2,7 @@
 .gradle
 /tools/
 /docs/book/
+/docs/analysis/
 /AGENTS.md
 /local.properties
 /keystore

@@ -20,6 +20,11 @@ html.dnd-ps{
   --dnd-shadow2:0 8px 24px rgba(17,24,39,.10);
   --dnd-sticky-h:84px;
   --dnd-bar-bg:rgba(242,243,245,.86);
+  /* 统一动效（M87）：页面里所有动画都用同一时长 + 同一缓动（JS 里 ANIM / EASE_CSS / TAP 同值），
+     避免「有的快有的慢、有的顺有的顿」；TAP 只用于按压/选中这类小反馈。 */
+  --dnd-anim:260ms;
+  --dnd-ease:cubic-bezier(.33,1,.68,1);
+  --dnd-tap:120ms;
 }
 
 html.dnd-ps.dnd-dark{
@@ -57,7 +62,10 @@ html.dnd-ps, html.dnd-ps body{
   font-family:-apple-system,BlinkMacSystemFont,"HarmonyOS Sans SC","PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif!important;
 }
 
-html.dnd-ps body{ overflow-y:auto!important; overscroll-behavior-y:none; }
+html.dnd-ps body{ overflow-y:auto!important; overscroll-behavior-y:none; overflow-anchor:none; }
+
+/* 答题页不参与滚动锚定（M88）：题号条原位展开/收起会让下面内容整体位移，
+   浏览器若做 scroll anchoring 会自己调滚动位置，表现为「页面莫名跳一下」。 */
 
 /* 原电脑版页面：整体隐藏（弹层/提示类保留） */
 
@@ -138,7 +146,15 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   padding:6px 12px 7px;
   background:var(--dnd-bar-bg);
   border-bottom:1px solid var(--dnd-line);
-  transition:background .2s ease;
+}
+
+/* 展开多行题号时整条换成不透明底（M82/M85；M89 改为**瞬时切换**，不做任何透明度/颜色过渡）。
+   M89 根因（真机慢放逐帧）：只要吸顶条里存在正在进行中的透明度/颜色动画，收起动画结束后
+   Chromium 不会立刻重新光栅化吸顶层，而是把上一次的旧栅格**纵向拉伸**到新高度继续显示
+   （实测文字 18px→8px、进度条 6px→1px、题号按钮同步压扁，持续到动画结束才恢复）。
+   去掉过渡后：类名切换只是一次普通重绘，层尺寸也不变（见下面的等高规则），没有可拉伸的旧栅格。 */
+#dnd-app .dnd-sticky.is-navopen{
+  background:var(--dnd-card);
 }
 
 /* 提交确认层打开时：题号条抬到灰罩之上（不被压暗、可一次点击跳去补答） */
@@ -146,10 +162,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   z-index:2147483500;
 }
 
-/* 展开成多行题号时用不透明底（收起时仍保持半透明，M82/M85） */
-#dnd-app .dnd-sticky.is-navopen{
-  background:var(--dnd-card);
-}
+/* 展开成多行题号时用不透明底（收起时仍保持半透明，M82/M85；具体实现见上面的 ::before，M87） */
 
 #dnd-app .dnd-progress{
   display:flex;
@@ -182,7 +195,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   width:0;
   border-radius:2px;
   background:linear-gradient(90deg,var(--dnd-brand2),var(--dnd-brand));
-  transition:width .25s ease;
+  transition:width var(--dnd-anim) var(--dnd-ease);
 }
 
 #dnd-app .dnd-navopen{
@@ -201,7 +214,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   font-size:12px;
   font-weight:600;
   touch-action:manipulation;
-  transition:background .15s ease, color .15s ease;
+  transition:background var(--dnd-tap) ease, color var(--dnd-tap) ease;
 }
 
 #dnd-app .dnd-navopen b{
@@ -221,7 +234,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
 
 #dnd-app .dnd-navopen b{
   display:inline-block;
-  transition:transform .22s ease;
+  transition:transform var(--dnd-anim) var(--dnd-ease);
 }
 
 #dnd-app .dnd-navopen.is-on b{
@@ -238,31 +251,38 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   padding:1px 0 1px;
   margin:0 -2px;
   scrollbar-width:none;
-  scroll-behavior:smooth;
+  scroll-behavior:auto;
   -webkit-overflow-scrolling:touch;
-  transition:max-height .26s ease;
+  transition:max-height var(--dnd-anim) var(--dnd-ease);
 }
 
 /* 「题号」展开：单行横向 → 多行网格式换行（纯页面内展开，不依赖弹层）
    注意：这个 WebView 里 CSS 的 vh 单位会解析成 0，展开高度由 JS 以内联 px 写入，这里给 px 兜底 */
 #dnd-app .dnd-sticky.is-navopen .dnd-nav{
   flex-wrap:wrap;
+  align-content:flex-start;
   max-height:380px;
   overflow-x:hidden;
   overflow-y:auto;
-  padding:2px 0 4px;
-  margin-top:4px;
-  border-top:1px solid var(--dnd-line);
+  /* 左右各外扩 12px（抵消吸顶条内边距）：不透明底铺满整条，不留两条半透明边（M87）。
+     竖向 padding / margin / 分隔线都与收起态保持同样高度（M89：class 切换不再改变吸顶条高度，
+     否则吸顶层尺寸变化会触发旧栅格拉伸 → 进度条被压扁）。分隔线改用不占布局的 box-shadow。 */
+  padding:1px 12px 1px;
+  margin-top:0;
+  margin-left:-12px;
+  margin-right:-12px;
+  box-shadow:inset 0 1px 0 var(--dnd-line);
+  background:var(--dnd-card);
 }
 
 #dnd-app .dnd-sticky.is-navopen .dnd-nav-sep{ display:none; }
 
-/* 多行题号：固定 10 列等宽（3 位数也放得下、一行正好 10 个），字号略降 */
+/* 多行题号：固定 10 列等宽（3 位数也放得下、一行正好 10 个），字号略降；高度与单行一致（M89 等高） */
 #dnd-app .dnd-sticky.is-navopen .dnd-nav-item{
   flex:0 0 calc((100% - 54px) / 10);
   width:calc((100% - 54px) / 10);
   min-width:0;
-  height:32px;
+  height:30px;
   padding:0 1px;
   font-size:11.5px;
 }
@@ -285,7 +305,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   display:flex;
   align-items:center;
   justify-content:center;
-  transition:background .15s ease, color .15s ease, border-color .15s ease;
+  transition:background var(--dnd-tap) ease, color var(--dnd-tap) ease, border-color var(--dnd-tap) ease, transform var(--dnd-tap) ease;
 }
 
 #dnd-app .dnd-nav-item:active{ transform:scale(.94); }
@@ -450,7 +470,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   line-height:1.6;
   text-align:left;
   font-family:inherit;
-  transition:background .15s ease, border-color .15s ease;
+  transition:background var(--dnd-tap) ease, border-color var(--dnd-tap) ease, transform var(--dnd-tap) ease;
   appearance:none;
   -webkit-appearance:none;
 }
@@ -529,7 +549,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   font-size:15.5px;
   font-family:inherit;
   outline:none;
-  transition:border-color .15s ease, background .15s ease;
+  transition:border-color var(--dnd-tap) ease, background var(--dnd-tap) ease;
 }
 
 #dnd-app .dnd-blank input:focus{ border-color:var(--dnd-brand); background:var(--dnd-card); }
@@ -542,7 +562,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   border-radius:13px;
   background:var(--dnd-card2);
   overflow:hidden;
-  transition:border-color .15s ease;
+  transition:border-color var(--dnd-tap) ease;
 }
 
 #dnd-app .dnd-ed.is-focus{ border-color:var(--dnd-brand); }
@@ -574,7 +594,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   display:flex;
   align-items:center;
   justify-content:center;
-  transition:background .15s ease, color .15s ease;
+  transition:background var(--dnd-tap) ease, color var(--dnd-tap) ease;
 }
 
 #dnd-app .dnd-edb:active{ background:var(--dnd-card2); }
@@ -653,7 +673,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   border:1px solid var(--dnd-line);
   border-radius:10px;
   background:var(--dnd-card);
-  transition:background .15s ease;
+  transition:background var(--dnd-tap) ease;
 }
 
 #dnd-app .dnd-attach:active{ background:var(--dnd-card2); }
@@ -743,7 +763,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   transform:translate3d(0, calc(-1 * var(--dnd-ime, 0px) + 34px), 0);
   pointer-events:none;
   overflow-y:auto;
-  transition:opacity .2s ease, transform .24s ease;
+  transition:opacity var(--dnd-tap) ease, transform var(--dnd-anim) var(--dnd-ease);
 }
 
 #dnd-app .dnd-toolsrow[hidden]{ display:none!important; }
@@ -815,7 +835,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   border-radius:50%;
   border:2px solid var(--dnd-card);
   box-shadow:0 0 0 1px var(--dnd-line2);
-  transition:transform .12s ease;
+  transition:transform var(--dnd-tap) ease;
 }
 
 #dnd-app .dnd-color:active{ transform:scale(.86); }
@@ -851,7 +871,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   display:flex;
   align-items:center;
   gap:6px;
-  transition:transform .12s ease, opacity .15s ease;
+  transition:transform var(--dnd-tap) ease, opacity var(--dnd-tap) ease;
   box-shadow:var(--dnd-shadow2);
 }
 
@@ -980,7 +1000,7 @@ html.dnd-ps .maskDiv img{ background:#fff; border-radius:8px; }
   inset:0;
   background:rgba(0,0,0,.45);
   opacity:0;
-  transition:opacity .26s ease;
+  transition:opacity var(--dnd-anim) var(--dnd-ease);
 }
 
 #dnd-app .dnd-sheet.is-open .dnd-sheet-mask{ opacity:1; }
@@ -997,7 +1017,7 @@ html.dnd-ps .maskDiv img{ background:#fff; border-radius:8px; }
   padding:20px 18px calc(18px + env(safe-area-inset-bottom));
   box-shadow:var(--dnd-shadow2);
   transform:translateY(100%);
-  transition:transform .26s ease;
+  transition:transform var(--dnd-anim) var(--dnd-ease);
 }
 
 #dnd-app .dnd-sheet.is-open .dnd-sheet-panel{ transform:none; }

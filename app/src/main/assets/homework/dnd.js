@@ -16,6 +16,12 @@
   var READY_TIMEOUT = 5000;
   var SYNC_DELAY = 320;       // 简答内容写回 UEditor 的去抖（毫秒）
   var BLANK_DELAY = 300;
+  /* 动效基准（M87）：页面所有动画共用一个时长/缓动，避免「有的快有的慢、有的卡一下」。
+     CSS 侧的 --dnd-anim / --dnd-ease 是同一组值；TAP 只用于按压/选中这类小反馈。 */
+  var ANIM = 260;
+  var ANIM_AFTER = ANIM + 20;   // 等 CSS 过渡真正走完再收尾（去掉类、量高度）
+  var EASE_CSS = 'cubic-bezier(.33,1,.68,1)';
+  var TAP = 120;
   var MAX_FILE = 500 * 1024 * 1024;   // 与页面附件上传限制一致
   var COLORS = ['#16181d', '#e5484d', '#e6a23c', '#12a150', '#3b6ef6', '#a855f7'];
 
@@ -101,7 +107,9 @@
     if (optEls.length) {
       rec.kind = 'choice';
       Array.prototype.forEach.call(optEls, function (o) {
-        var num = o.querySelector('.num_option');
+        // 单选题用 .num_option；**多选题的字母/取值在 .num_option_dx 上**（页面 addMultipleChoice 也用这个类），
+        // 只认 .num_option 会让多选题的 data 全为空 → 选完不算选中、也不会高亮（M88 用户反馈）
+        var num = o.querySelector('.num_option') || o.querySelector('.num_option_dx');
         var pay = o.querySelector('.answer_p');
         rec.options.push({
           el: o,
@@ -909,9 +917,9 @@
     var row = byId('dnd-toolsrow');
     if (!row) return;
     var d = Math.round(Number(dur) || 0);
-    if (!d) d = 260;
+    if (!d) d = ANIM;
     d = Math.max(160, Math.min(600, d));
-    row.style.transition = 'opacity 160ms ease, transform ' + d + 'ms cubic-bezier(.33,1,.68,1)';
+    row.style.transition = 'opacity ' + TAP + 'ms ease, transform ' + d + 'ms ' + EASE_CSS;
   }
 
   function closeTools() {
@@ -928,11 +936,11 @@
     }
     setTimeout(function () {
       if (!row.classList.contains('is-open')) row.hidden = true;
-    }, 260);
+    }, ANIM_AFTER);
     // 关工具条时答题框要滑回键盘正上方（M85）：和工具条收起同一帧、同一时长开始，
     // 所以看起来是「一起回落」，而不是工具条没了、答题框还停在半空。
     if (wasOpen && S && S.ime > 0) {
-      var dur = Math.max(160, Math.min(600, S.imeAnimDur || 240));
+      var dur = Math.max(160, Math.min(600, S.imeAnimDur || ANIM));
       setToolsTransition(dur);
       try { D.ensureCaretVisible(S.ime, true, dur); } catch (e) { }
     }
@@ -956,7 +964,7 @@
     var maxPan = Math.round((W.innerHeight || 640) * 0.42);
     row.style.maxHeight = Math.max(170, Math.min(330, maxPan)) + 'px';
     try { S.toolsPanelH = (row.scrollHeight || 0) + 12; } catch (e) { S.toolsPanelH = 220; }
-    var dur = Math.max(160, Math.min(600, S.imeAnimDur || 260));
+    var dur = Math.max(160, Math.min(600, S.imeAnimDur || ANIM));
     setToolsTransition(dur);      // 上移动画与页面滚动同速（M85）
     markToolColor(S.toolColor);   // 恢复颜色选中环
     // 与键盘动画同时展开：聚焦编辑区触发键盘，同一帧开始工具条动画
@@ -972,7 +980,7 @@
       if (S) {
         try { S.toolsPanelH = byId('dnd-toolsrow').getBoundingClientRect().height + 12; } catch (e) { }
       }
-    }, 300);
+    }, ANIM_AFTER);
     invalidateTops();
   }
 
@@ -1083,13 +1091,16 @@
     }
     var btn = byId('dnd-nav-open');
     if (btn) btn.classList.toggle('is-on', !!open);
-    measureTops();
+    // 同步 measureTops() 会在动画第一帧强制整页重排（几十道题的大页面真机上就是「卡一下」），
+    // 改成延后合并测量（M87）：位置缓存晚 180ms 再更新，动画本身不受影响。
+    invalidateTops();
   }
 
   /** 立即把横向题号条居中到指定题（无动画）。 */
   function centerNavInstant(idx) {
     var nav = byId('dnd-nav');
     if (!nav) return;
+    cancelNavScroll();
     var r = S && S.recs ? S.recs[idx] : null;
     var chip = r && r.ui && r.ui.nav;
     if (!chip) return;
@@ -1120,7 +1131,7 @@
     if (open) {
       st.classList.add('is-navopen');
       applyNavLayout(true);
-      // 展开后把当前题所在位置滚到题号区域中部
+      // 展开后把当前题所在位置滚到题号区域中部（等展开动画走完再动内部滚动）
       setTimeout(function () {
         try {
           var nav = byId('dnd-nav');
@@ -1132,7 +1143,7 @@
           }
         } catch (e) { }
         measureTops();
-      }, 280);
+      }, ANIM_AFTER);
       return;
     }
     if (!st.classList.contains('is-navopen')) return;
@@ -1142,11 +1153,17 @@
       applyNavLayout(false);
       return;
     }
-    // 带动画收起：保持多行布局，max-height 从当前高度过渡到单行高度
+    // 带动画收起：保持多行布局，max-height 从当前高度过渡到单行高度。
+    // 注意 max-height 作用于**内容盒**：要先把 padding/border 扣掉，否则收起第一帧会先「长高」几像素
+    // 再开始缩，看起来像整条（含进度条）被压了一下又弹回来（M88）。
     try {
-      var curH = Math.round(nav.getBoundingClientRect().height);
+      var nr0 = nav.getBoundingClientRect();
+      var cs0 = W.getComputedStyle(nav);
+      var boxH = nr0.height
+        - (parseFloat(cs0.paddingTop) || 0) - (parseFloat(cs0.paddingBottom) || 0)
+        - (parseFloat(cs0.borderTopWidth) || 0) - (parseFloat(cs0.borderBottomWidth) || 0);
       nav.style.transition = 'none';
-      nav.style.maxHeight = Math.max(32, curH) + 'px';
+      nav.style.maxHeight = Math.max(0, Math.round(boxH)) + 'px';
       void nav.offsetHeight;
       nav.style.transition = '';
       nav.style.maxHeight = '32px';
@@ -1154,7 +1171,7 @@
     navCollapseTimer = setTimeout(function () {
       st.classList.remove('is-navopen');
       applyNavLayout(false);
-    }, 280);
+    }, ANIM_AFTER);
   }
 
   function toggleNavExpand() {
@@ -1204,16 +1221,38 @@
   }
 
   /**
+   * 题卡落点（M86/M87）：
+   * mode 缺省 = 卡片顶端贴到吸顶条下方（从题干开始读，题号跳转/提交补答用）；
+   * mode='next' = 把卡片放到**屏幕偏上**的位置（可见高度约上 10% 处）——选择题答完自动换下一题用，
+   *   比正中再高一点，读完正好接着看下一题；卡片比可见区还高时退回顶部对齐，否则题干会被切掉。
+   */
+  function cardScrollTarget(card, mode) {
+    var stickyH = spyState.sticky || 84;
+    var gap = 8;
+    var y = pageY(card);
+    var target = y - stickyH - gap;
+    if (mode === 'next') {
+      var visH = W.innerHeight - stickyH;
+      var cardH = card.getBoundingClientRect().height;
+      var topGap = Math.round(visH * 0.10);
+      if (topGap < 10) topGap = 10;
+      if (cardH > visH - topGap - gap) topGap = gap;    // 超高卡片：贴顶，别把题干切掉
+      target = y - stickyH - topGap;
+    }
+    return Math.min(maxScrollY(), Math.max(0, target));
+  }
+
+  /**
    * 跳到指定题。animate=false 时即时定位（用于首屏/内部校准）。
    * keepNav=true 时保持题号条展开（提交弹层的「去补答」用它：跳完还能接着点别的题号）。
+   * mode='next' 时用「偏上」落点（选择题答完自动换下一题，M87）。
    * 定位后 520ms 内锁住滚动监听，避免过渡过程中高亮闪到前后题。
    */
-  function jumpTo(idx, animate, keepNav) {
+  function jumpTo(idx, animate, keepNav, mode) {
     var card = byId('dnd-q-' + idx);
     if (!card) return;
     if (!keepNav && navExpanded()) setNavExpanded(false, true);
-    var stickyH = spyState.sticky || 84;
-    var target = Math.min(maxScrollY(), Math.max(0, pageY(card) - stickyH - 8));
+    var target = cardScrollTarget(card, mode);
     S.jumpLock = Date.now() + 520;
     S.active = idx;
     paintActive();
@@ -1222,7 +1261,7 @@
       try { W.scrollTo(0, target); } catch (e) { }
       measureTops();
     } else {
-      smoothScrollTo(target, 300);
+      smoothScrollTo(target, ANIM);
     }
     setTimeout(function () {
       measureTops();
@@ -1233,11 +1272,29 @@
   }
 
   /* ---------------- 事件绑定 ---------------- */
+  /**
+   * 页面自己的选项选中态：单选/判断看 `.num_option.check_answer`，多选看 `.num_option_dx.check_answer_dx`（M88）。
+   * 两类节点都找不到时返回 null——这时不做兜底，免得多点一次把状态又翻转回去。
+   */
+  function pageOptOn(opt) {
+    try {
+      var el = opt && opt.el;
+      if (!el || !el.querySelector) return null;
+      var dx = el.querySelector('.num_option_dx');
+      if (dx) return dx.classList.contains('check_answer_dx');
+      var n = el.querySelector('.num_option');
+      if (n) return n.classList.contains('check_answer');
+    } catch (e) { }
+    return null;
+  }
+
   function bindChoice(r) {
     Object.keys(r.ui.opts || {}).forEach(function (k) {
       var btn = r.ui.opts[k];
       var opt = r.options[parseInt(k, 10)];
       btn.addEventListener('click', function () {
+        var beforeDone = recAnswered(r);   // 点之前答没答：用来区分「作答」和「取消选择」
+        var beforeOn = pageOptOn(opt);
         try {
           // 直接点页面原来的选项节点：页面自己绑的 onclick（单选/多选/判断逻辑不同）原样执行
           if (opt.el && opt.el.click) opt.el.click();
@@ -1252,11 +1309,25 @@
             if (r.answerInput) r.answerInput.value = val;
           }
         } catch (e) { log('新前端 选项点击异常 ' + e); }
+        // 页面 div 自带 onclick 没生效时（选项事件可能绑在字母节点/委托上）：按题型直接调页面函数补一次。
+        // 只有「点击前后页面选中态完全没变」才补，避免把已经点上的又取消掉（M88：多选题没选中效果）。
+        if (beforeOn !== null && pageOptOn(opt) === beforeOn) {
+          try {
+            if (r.typeCode === 1 && typeof W.addMultipleChoice === 'function') W.addMultipleChoice(opt.el);
+            else if (typeof W.addChoice === 'function') W.addChoice(opt.el);
+          } catch (e2) { log('新前端 选项兜底异常 ' + e2); }
+        }
         paintChoice(r);
         paintDone(r, undefined);
         updateProgress();
-        // 选择题作答后把该题卡片平滑上移到顶部（与从题号选择器跳转一致，M82）
-        setTimeout(function () { if (S) jumpTo(r.idx, true); }, 80);
+        // 选择题作答后自动换题（M87）：把**下一题**滑到屏幕偏上位置，读完正好接着答下一题。
+        // 只在「这一下把题答上了」时触发——取消选项、本来已答只是换选项都不动；
+        // 多选题不触发（要连着点好几下，提前动了就没法多选）。
+        var afterDone = recAnswered(r);
+        if (!beforeDone && afterDone && r.typeCode !== 1) {
+          var nx = r.idx + 1;
+          if (nx < S.recs.length) setTimeout(function () { if (S) jumpTo(nx, true, false, 'next'); }, 100);
+        }
       });
     });
   }
@@ -1282,7 +1353,10 @@
       paintDone(r);
       updateProgress();
     });
-    body.addEventListener('focus', function () { if (ed) ed.classList.add('is-focus'); });
+    body.addEventListener('focus', function () {
+      if (ed) ed.classList.add('is-focus');
+      followCaretOnFocus(body);   // 键盘已经开着时切到这块编辑区，也要滚到键盘上方（M86）
+    });
     body.addEventListener('paste', function (ev) {
       try {
         var t = (ev.clipboardData || W.clipboardData).getData('text/plain');
@@ -1357,6 +1431,8 @@
           updateProgress();
         }, BLANK_DELAY);
       });
+      // 键盘已经开着时换到别的填空（焦点变了但没有 IME 动画事件）：主动滚到键盘上方（M86）
+      b.input.addEventListener('focus', function () { followCaretOnFocus(b.input); });
     });
   }
 
@@ -1394,7 +1470,7 @@
   }
 
   /* ---------------- 滚动定位（缓存 offsetTop + rAF 节流） ---------------- */
-  var spyState = { tops: null, sticky: 84, rAF: 0, timer: 0 };
+  var spyState = { tops: null, heights: null, sticky: 84, rAF: 0, timer: 0 };
 
   function measureTops() {
     if (!S || !S.cards || !S.cards.length) return;
@@ -1402,10 +1478,14 @@
     spyState.sticky = st ? (st.offsetHeight || 84) : 84;
     var y = W.scrollY || DOC.documentElement.scrollTop || 0;
     var tops = new Array(S.cards.length);
+    var heights = new Array(S.cards.length);
     for (var i = 0; i < S.cards.length; i++) {
-      tops[i] = S.cards[i].getBoundingClientRect().top + y;
+      var r = S.cards[i].getBoundingClientRect();
+      tops[i] = r.top + y;
+      heights[i] = r.height;
     }
     spyState.tops = tops;
+    spyState.heights = heights;
     spyState.docH = Math.max(
       DOC.documentElement ? DOC.documentElement.scrollHeight : 0,
       DOC.body ? DOC.body.scrollHeight : 0
@@ -1415,7 +1495,10 @@
 
   function invalidateTops() {
     if (spyState.timer) clearTimeout(spyState.timer);
-    spyState.timer = setTimeout(function () { spyState.timer = 0; measureTops(); }, 180);
+    // 题号条展开/收起动画中不要插进来强行整页测量（几十道题的大页面真机上是明显掉帧），
+    // 等动画走完再量（M88）。
+    var delay = navExpanded() ? ANIM + 120 : 180;
+    spyState.timer = setTimeout(function () { spyState.timer = 0; measureTops(); }, delay);
   }
 
   function findActive(y) {
@@ -1429,9 +1512,29 @@
       var mid = (lo + hi) >> 1;
       if (tops[mid] <= line) { ans = mid; lo = mid + 1; } else { hi = mid - 1; }
     }
+    // M86/M87：选择题答完自动换下一题时，卡片落位偏上，视口顶边只露出上一题的一小截；
+    // 这时高亮要给占满屏幕的那一题，否则手指轻轻一划高亮就跑到上一题去。
+    var hs = spyState.heights;
+    var visibleH = W.innerHeight - spyState.sticky;
+    if (hs && hs[ans] && ans < tops.length - 1) {
+      var shiftedOut = tops[ans] < y + spyState.sticky - 4;             // 这一题已经从顶上滑出去
+      var shown = tops[ans] + hs[ans] - (y + spyState.sticky);          // 还露出来多高
+      if (shiftedOut && shown < visibleH * 0.35) ans++;
+    }
     return ans;
   }
 
+  function cancelNavScroll() {
+    if (S && S.navRAF) {
+      try { W.cancelAnimationFrame(S.navRAF); } catch (e) { }
+      S.navRAF = 0;
+    }
+  }
+
+  /**
+   * 横向题号条居中到当前题：和页面滚动用同一时长、同一缓动（M87）。
+   * 原来靠 CSS `scroll-behavior:smooth`，浏览器自带的时长/曲线不受控，和别的动画不同速。
+   */
   function centerNav(idx) {
     var nav = byId('dnd-nav');
     if (!nav) return;
@@ -1443,7 +1546,22 @@
       var nr = nav.getBoundingClientRect();
       var left = nav.scrollLeft + (cr.left - nr.left) - (nav.clientWidth - cr.width) / 2;
       if (left < 0) left = 0;
-      if (Math.abs(nav.scrollLeft - left) > 2) nav.scrollLeft = left;
+      var maxLeft = Math.max(0, (nav.scrollWidth || 0) - nav.clientWidth);
+      if (left > maxLeft) left = maxLeft;
+      var start = nav.scrollLeft;
+      var dist = left - start;
+      if (Math.abs(dist) <= 2) return;
+      cancelNavScroll();
+      var t0 = 0;
+      S.navRAF = W.requestAnimationFrame(function step(t) {
+        if (!S) return;
+        if (!t0) t0 = t;
+        var p = Math.min(1, (t - t0) / ANIM);
+        var e = 1 - Math.pow(1 - p, 3);
+        try { nav.scrollLeft = Math.round(start + dist * e); } catch (e2) { }
+        if (p < 1) S.navRAF = W.requestAnimationFrame(step);
+        else S.navRAF = 0;
+      });
     } catch (e) { }
   }
 
@@ -1486,9 +1604,10 @@
     // 用户自己滑动时中断题目跳转动画，避免和手指抢滚动；同时停掉键盘位置守护（否则会跟用户抢滚动）
     W.addEventListener('touchstart', function () {
       cancelScrollAnim();
+      cancelNavScroll();
       if (S && S.imeWatch) { try { clearInterval(S.imeWatch); } catch (e0) { } if (S) S.imeWatch = 0; }
     }, { passive: true });
-    W.addEventListener('wheel', cancelScrollAnim, { passive: true });
+    W.addEventListener('wheel', function () { cancelScrollAnim(); cancelNavScroll(); }, { passive: true });
     if (W.ResizeObserver && S.app) {
       try {
         S.ro = new W.ResizeObserver(function () { invalidateTops(); });
@@ -1542,7 +1661,7 @@
         if (s2 && !s2.classList.contains('is-open')) s2.hidden = true;
         var st2 = byId('dnd-sticky');
         if (st2) st2.classList.remove('is-submitopen');
-      }, 280);
+      }, ANIM_AFTER);
     } else {
       var st0 = byId('dnd-sticky');
       if (st0) st0.classList.remove('is-submitopen');
@@ -1694,9 +1813,9 @@
   function build(m) {
     S = {
       m: m, recs: m.all, cards: [], done: {}, active: 0, snap: '', ready: false,
-      navCells: null, toolsFor: null, scrollRAF: 0, jumpLock: 0,
+      navCells: null, toolsFor: null, scrollRAF: 0, navRAF: 0, jumpLock: 0,
       toolsGrow: 0, toolsBaseH: 0, toolsPanelH: 0, navScrollLeft: 0, toolColor: '',
-      sheetTimer: 0, sheetHideTimer: 0
+      sheetTimer: 0, sheetHideTimer: 0, caretAt: 0, caretFor: null
     };
     DOC.documentElement.classList.add('dnd-ps');
     var app = DOC.createElement('div');
@@ -1863,6 +1982,22 @@
   D.dbg = function () { return S ? S.dbg || null : null; };
 
   /**
+   * 键盘已经展开时切换答题框（M86）：
+   * 焦点变了但键盘高度没变，系统不会再有 IME 动画事件、原生也就不会回调，
+   * 所以这里自己把新焦点框滚到键盘上方——效果和「键盘刚弹出来」时完全一致。
+   * 原生回调/工具条刚同步过同一个框时不重复滚动，避免两次滚动互相拆台。
+   */
+  function followCaretOnFocus(el) {
+    if (!el) return;
+    setTimeout(function () {
+      if (!S || !S.ime) return;                                        // 键盘没开：交给原生 IME 回调
+      if (DOC.activeElement !== el) return;                            // 焦点又变了：交给那一次
+      if (S.caretFor === el && Date.now() - (S.caretAt || 0) < 420) return;
+      try { D.ensureCaretVisible(S.ime, true, S.imeAnimDur || ANIM); } catch (e) { }
+    }, 120);
+  }
+
+  /**
    * 键盘弹出/收起时：维护页面底部预留空间，并把焦点编辑区滚到键盘上方。
    * imeCssPx = 键盘目标高度（CSS px；收起传 0）；animate=false 只做校准（偏差大才瞬移）。
    * durMs = 键盘动画时长（来自系统 WindowInsetsAnimation，用来让滚动/工具条动画同速，M83）。
@@ -1872,7 +2007,7 @@
     try {
       if (!S || !S.ready) return false;
       var dur = Math.round(Number(durMs) || 0);
-      if (!dur) dur = 280;
+      if (!dur) dur = ANIM;
       dur = Math.max(160, Math.min(600, dur));
       S.imeAnimDur = dur;
       var ime = Math.max(0, Math.round(Number(imeCssPx) || 0));
@@ -1901,7 +2036,7 @@
           S.toolsPanelH = 0;
           setTimeout(function () {
             if (!rowH.classList.contains('is-open')) rowH.hidden = true;
-          }, 260);
+          }, ANIM_AFTER);
           invalidateTops();
         }
         // 先把滚出预留空间的部分缓动退回，再撤掉底部预留（否则直接闪回）
@@ -1939,9 +2074,20 @@
       }
       var el = DOC.activeElement;
       if (!el || !el.closest) return false;
+      // 只在焦点确实落在答题框里时才滚动（M88）：点到题干文字/空白处会失焦到 <body>，
+      // 按 body 的位置算出来的目标是「页首」，会让页面瞬间闪回第一题。
+      var box = el.closest('.dnd-ed') || el.closest('.dnd-blank') || null;
+      if (!box) {
+        var app0 = byId('dnd-app');
+        var tag0 = String(el.tagName || '').toUpperCase();
+        var editable = tag0 === 'INPUT' || tag0 === 'TEXTAREA' || el.isContentEditable;
+        if (!editable || !app0 || !app0.contains(el)) return false;
+        box = el;                                  // 作答页里其它输入控件：按自身滚
+      }
+      // 记录「最近一次按键盘位置对齐的是哪个框」：焦点切换主动让位据此去重（M86）
+      S.caretAt = Date.now();
+      S.caretFor = el;
       // 简答编辑区按整块滚；填空题按「填空行」滚（带一点题干上下文）；其它输入框按自身滚
-      var box = el.closest('.dnd-ed') || el.closest('.dnd-blank') || el;
-      if (!box) return false;
       var sticky = byId('dnd-sticky');
       var top = (sticky ? sticky.offsetHeight : 84) + 10;
       // 工具条悬浮在键盘上方时，答题框要让到工具条上面（M84）
@@ -1992,12 +2138,14 @@
       }
       S.jumpLock = Date.now() + dur + 160;
       smoothScrollTo(target, dur);
-      // 滚完再校准两次：懒加载图片/工具条定位会让上方布局轻微变化（M84）
+      // 滚完再校准两次：懒加载图片/工具条定位会让上方布局轻微变化（M84）。
+      // 校准用「当前」键盘高度 S.ime：键盘已经收起（用户点了题干空白处）时就别再用旧值把
+      // 预留空间和位置又算回来（M88，否则会闪回页首）。
       setTimeout(function () {
-        try { D.ensureCaretVisible(ime, false, dur); } catch (e4) { }
+        try { D.ensureCaretVisible(S && S.ime ? S.ime : 0, false, dur); } catch (e4) { }
       }, dur + 150);
       setTimeout(function () {
-        try { D.ensureCaretVisible(ime, false, dur); } catch (e5) { }
+        try { D.ensureCaretVisible(S && S.ime ? S.ime : 0, false, dur); } catch (e5) { }
       }, dur + 520);
       startCaretWatch(ime);
       log('新前端 键盘避让 ime=' + ime + ' → ' + Math.round(target) + ' dur=' + dur + ' tools=' + toolsExtra);
@@ -2021,8 +2169,12 @@
       try {
         var el = DOC.activeElement;
         if (!el || !el.closest) return;
-        var box = el.closest('.dnd-ed') || el.closest('.dnd-blank') || el;
-        if (!box) return;
+        var box = el.closest('.dnd-ed') || el.closest('.dnd-blank');
+        if (!box) {                       // 焦点已经离开答题框：别再按 body 的位置去补齐（M88）
+          try { clearInterval(S.imeWatch); } catch (e3b) { }
+          if (S) S.imeWatch = 0;
+          return;
+        }
         var sticky = byId('dnd-sticky');
         var top = (sticky ? sticky.offsetHeight : 84) + 10;
         var toolsRow = byId('dnd-toolsrow');
@@ -2042,6 +2194,7 @@
   D.destroy = function () {
     try {
       cancelScrollAnim();
+      cancelNavScroll();
       if (S && S.imeWatch) { try { clearInterval(S.imeWatch); } catch (e0) { } }
       var row = byId('dnd-toolsrow'); if (row && row.parentNode) row.parentNode.removeChild(row);
       var app = byId('dnd-app'); if (app && app.parentNode) app.parentNode.removeChild(app);

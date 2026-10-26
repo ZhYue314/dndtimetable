@@ -189,6 +189,101 @@
     return m;
   }
 
+  /* ---------------- 「已提交」结果页（/work/prompt，M91） ---------------- */
+  /**
+   * 提交后学习通会跳到 /work/prompt，页面只有「分数/提交时间 + 一个按钮」（已批阅是
+   * 「查看详情」，未批阅是「修改答案」）。电脑版这套样式在手机深色模式下会变成
+   * 「白卡片 + 黑底」，用户反馈显示错乱（M91）。这里把这几个字段读出来，重画成 App 风格。
+   * 注意只认 /work/prompt，避免影响其它页面。
+   */
+  function parsePromptPage() {
+    try {
+      var cen = DOC.querySelector('.workCen');
+      var timeEl = DOC.querySelector('.subTime');
+      if (!cen && !timeEl) return null;      // 只认 /work/prompt 这套「作业结果」结构
+      // 「查看详情」只读页（/work/view）也带 .workCen，但它是完整题目列表，不能当成结果页
+      if (DOC.querySelector('.questionLi, .TiMu, .singleQuesId')) return null;
+      var scoreEl = DOC.querySelector('.subSucess');
+      var acts = [];
+      function pushAct(el) {
+        if (!el || (el.closest && el.closest('#dnd-app'))) return;
+        var label = norm(txt(el) || el.getAttribute('value') || '');
+        if (!label || label.length > 14) return;
+        if (!el.getAttribute('onclick') && el.tagName.toUpperCase() !== 'A') return;
+        for (var i = 0; i < acts.length; i++) if (acts[i].label === label) return;
+        acts.push({ label: label, el: el });
+      }
+      var box = DOC.querySelector('.workBtn');
+      if (box) qsa('[onclick],a,button', box).forEach(pushAct);
+      if (!acts.length) {
+        // 兜底：按钮不在 .workBtn 里时，按文案只收结果页那几个动作，避免误收页面别处的链接
+        var known = /^(修改答案|查看详情|查看作业|查看答案|重做|重做作业|重新作答)$/;
+        qsa('[onclick]', DOC.body).forEach(function (el) {
+          if (known.test(norm(txt(el) || el.getAttribute('value') || ''))) pushAct(el);
+        });
+      }
+      var d = {
+        time: timeEl ? norm(txt(timeEl)) : '',
+        score: scoreEl ? norm(txt(scoreEl)) : '',
+        acts: acts.slice(0, 2)
+      };
+      if (!d.time && !d.score && !d.acts.length) return null;
+      return d;
+    } catch (e) { return null; }
+  }
+
+  /** 已提交页：垂直居中的卡片（本 WebView 里 vh=0，高度用 JS 写 px）。 */
+  function applyDoneHeight() {
+    try {
+      var app = byId('dnd-app');
+      if (app && hasClass(app, 'dnd-app-done')) {
+        app.style.minHeight = Math.max(320, W.innerHeight || 640) + 'px';
+      }
+    } catch (e) { }
+  }
+
+  function buildPromptPage(d) {
+    DOC.documentElement.classList.add('dnd-ps', 'dnd-donepage');
+    var app = DOC.createElement('div');
+    app.id = 'dnd-app';
+    app.className = 'dnd-app-done';
+    var actsHTML = d.acts.map(function (a, i) {
+      return '<button class="dnd-done-btn' + (i === 0 ? ' is-primary' : '') +
+        '" data-i="' + i + '">' + esc(a.label) + '</button>';
+    }).join('');
+    app.innerHTML = '<div class="dnd-done-card">' +
+      '<div class="dnd-done-ico">✓</div>' +
+      '<h2 class="dnd-done-title">' + (d.score ? '作业已批阅' : '作业已提交') + '</h2>' +
+      (d.time ? '<p class="dnd-done-time">' + esc(d.time) + '</p>' : '') +
+      (d.score ? '<p class="dnd-done-score">' + esc(d.score) + '</p>' : '') +
+      (actsHTML ? '<div class="dnd-done-acts">' + actsHTML + '</div>' : '') +
+      '<button class="dnd-done-back" id="dnd-done-back">返回作业列表</button>' +
+      '</div>';
+    DOC.body.appendChild(app);
+    S = {
+      m: null, recs: [], ready: true, doneState: true, prompt: d,
+      navCells: null, toolsFor: null, scrollRAF: 0, navRAF: 0, jumpLock: 0,
+      toolsGrow: 0, toolsBaseH: 0, toolsPanelH: 0, navScrollLeft: 0, toolColor: '',
+      sheetTimer: 0, sheetHideTimer: 0, caretAt: 0, caretFor: null
+    };
+    S.app = app;
+    applyDoneHeight();
+    W.addEventListener('resize', applyDoneHeight);
+    qsa('.dnd-done-btn', app).forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var a = d.acts[parseInt(btn.getAttribute('data-i'), 10)];
+        if (!a || !a.el) return;
+        // 直接触发页面自己的按钮（修改答案 = doWork()，查看详情 = viewWork()），不自己拼 URL
+        try { a.el.click(); } catch (e) { log('新前端 已提交页动作异常 ' + e); }
+      });
+    });
+    var back = byId('dnd-done-back');
+    if (back) back.addEventListener('click', function () {
+      try { if (W.DndBridge && W.DndBridge.exitDetail) W.DndBridge.exitDetail(); } catch (e) { }
+    });
+    log('新前端 已提交页 时间=' + (d.time || '-') + ' 分数=' + (d.score || '-') + ' 动作=' + d.acts.length);
+  }
+
   /* ---------------- 渲染 ---------------- */
   function heroHTML(m) {
     var chips = m.meta.map(function (t) { return '<span class="dnd-chip">' + esc(t) + '</span>'; }).join('');
@@ -209,7 +304,7 @@
       });
     });
     return '<div class="dnd-sticky" id="dnd-sticky">' +
-      '<div class="dnd-progress">' +
+      '<div class="dnd-progress" id="dnd-progress">' +
       '<span class="dnd-progress-text" id="dnd-prog"><b>0</b> / ' + m.all.length + '</span>' +
       '<div class="dnd-progress-bar"><i id="dnd-prog-bar"></i></div>' +
       '<button class="dnd-navopen" id="dnd-nav-open" aria-label="展开全部题号">题号<b>▾</b></button>' +
@@ -1064,26 +1159,58 @@
     return !!(st && st.classList.contains('is-navopen'));
   }
 
+  /**
+   * 多行题号的布局（M90）：展开后是**绝对定位的悬浮面板**，不参与页面布局，所以不会把下面的
+   * 题目卡片往下挤；面板 top 贴着「进度行底部」，max-height 按屏幕剩余高度算（vh 在本 WebView 里解析为 0，
+   * 必须算成 px 写内联）。
+   * 展开时**同一帧**就把当前题滚到面板中部：以前是等 280ms 动画结束再滚，会先显示第 1 题那一片、
+   * 然后「跳一下」到当前题（M90 用户反馈，如 108 题先显示 1~100 再跳 10~108）。
+   */
   function applyNavLayout(open) {
     var nav = byId('dnd-nav');
     if (!nav) return;
+    var st = byId('dnd-sticky');
     // 内联兜底：即使外部样式表某条规则失效，也能真正展开/收起。
-    // 注意：本 WebView 里 CSS 的 vh 单位会解析成 0，所以这里必须算成 px 再写入。
     if (open) {
-      var maxH = Math.round((W.innerHeight || 640) * 0.42);
-      if (maxH < 220) maxH = 220;
+      var stR = st ? st.getBoundingClientRect() : { top: 0 };
+      var prog = byId('dnd-progress');
+      var prR = prog ? prog.getBoundingClientRect() : null;
+      var topPx = prR ? Math.max(0, Math.round(prR.bottom - stR.top)) : 37;
+      var avail = Math.round((W.innerHeight || 640) - stR.top - topPx - 10);
+      var maxH = Math.round((W.innerHeight || 640) * 0.55);
+      if (avail < maxH) maxH = avail;
+      if (maxH < 160) maxH = 160;
       S.navScrollLeft = nav.scrollLeft || 0;
       nav.style.display = 'flex';
       nav.style.flexWrap = 'wrap';
       nav.style.overflowX = 'hidden';
       nav.style.overflowY = 'auto';
+      nav.style.top = topPx + 'px';
       nav.style.maxHeight = maxH + 'px';
+      // 同帧定位：先强制一次布局，再按「最终面板高度」把当前题放到中部，首帧就不会闪出第 1 题。
+      // 注意 scrollTop 要按**展开后的最终高度**钳制：展开过程中 clientHeight 还在动画、按它钳制的话
+      // 面板长高后浏览器会把 scrollTop 再压回去 = 又跳一下（M90）。
+      try {
+        void nav.offsetHeight;
+        var r0 = S && S.recs ? S.recs[S.active] : null;
+        var chip0 = r0 && r0.ui && r0.ui.nav;
+        if (chip0) {
+          var cr0 = chip0.getBoundingClientRect();
+          var nr0 = nav.getBoundingClientRect();
+          var want = nav.scrollTop + (cr0.top - nr0.top) - Math.max(0, (maxH - cr0.height) / 2);
+          var maxTop = Math.max(0, (nav.scrollHeight || 0) - maxH);
+          nav.scrollTop = Math.max(0, Math.min(maxTop, Math.round(want)));
+        } else {
+          nav.scrollTop = 0;
+        }
+      } catch (e) { }
     } else {
       nav.style.display = '';
       nav.style.flexWrap = '';
       nav.style.overflowX = '';
       nav.style.overflowY = '';
       nav.style.maxHeight = '';
+      nav.style.top = '';
       try { nav.scrollTop = 0; } catch (e) { }
       // 收起时把横向位置直接拉回当前题（不能走 scroll-behavior:smooth，否则会看到
       // 从第 1 题滑到当前题的动画）
@@ -1092,7 +1219,7 @@
     var btn = byId('dnd-nav-open');
     if (btn) btn.classList.toggle('is-on', !!open);
     // 同步 measureTops() 会在动画第一帧强制整页重排（几十道题的大页面真机上就是「卡一下」），
-    // 改成延后合并测量（M87）：位置缓存晚 180ms 再更新，动画本身不受影响。
+    // 改成延后合并测量（M87）：位置缓存晚一点再更新，动画本身不受影响。
     invalidateTops();
   }
 
@@ -1119,43 +1246,33 @@
   var navCollapseTimer = 0;
 
   /**
-   * 展开/收起多行题号。
-   * 收起必须**带动画**：直接去掉展开样式会让内容瞬间变成单行、高度直接跳到底，
-   * 看起来就是「没有收起动画」。这里保留多行布局，把 max-height 从当前高度过渡到单行高度，
-   * 动画结束后再撤展开样式。instant=true 时用于「跳题/提交」这类需要立刻拿到最终高度的场景。
+   * 展开/收起多行题号（M90 起是**悬浮面板**：绝对定位、不参与布局，不挤压下面的题目卡片）。
+   * 展开：加类名 → applyNavLayout 同帧定位/定高/把当前题滚到中部；吸顶条高度用 min-height 钉住。
+   * 收起必须**带动画**：把面板 max-height 从当前高度过渡到单行高度，动画结束再撤展开样式；
+   * instant=true 时用于「跳题/提交」这类需要立刻拿到最终布局的场景。
    */
   function setNavExpanded(open, instant) {
     var st = byId('dnd-sticky');
     if (!st) return;
     clearTimeout(navCollapseTimer);
     if (open) {
+      // 悬浮面板出现/消失不参与布局（M90），这里再把吸顶条当前高度钉住，双保险避免内容位移
+      if (!navExpanded()) st.style.minHeight = Math.round(st.getBoundingClientRect().height) + 'px';
       st.classList.add('is-navopen');
-      applyNavLayout(true);
-      // 展开后把当前题所在位置滚到题号区域中部（等展开动画走完再动内部滚动）
-      setTimeout(function () {
-        try {
-          var nav = byId('dnd-nav');
-          var r = S.recs[S.active];
-          var chip = r && r.ui && r.ui.nav;
-          if (nav && chip) {
-            var top = chip.offsetTop - nav.clientHeight / 2;
-            nav.scrollTop = top > 0 ? top : 0;
-          }
-        } catch (e) { }
-        measureTops();
-      }, ANIM_AFTER);
+      applyNavLayout(true);          // 同帧设置面板位置/高度并把当前题滚到中部（不跳）
+      navCollapseTimer = setTimeout(function () { measureTops(); }, ANIM_AFTER);
       return;
     }
-    if (!st.classList.contains('is-navopen')) return;
+    if (!st.classList.contains('is-navopen')) { st.style.minHeight = ''; return; }
     var nav = byId('dnd-nav');
     if (instant || !nav) {
       st.classList.remove('is-navopen');
+      st.style.minHeight = '';
       applyNavLayout(false);
       return;
     }
-    // 带动画收起：保持多行布局，max-height 从当前高度过渡到单行高度。
-    // 注意 max-height 作用于**内容盒**：要先把 padding/border 扣掉，否则收起第一帧会先「长高」几像素
-    // 再开始缩，看起来像整条（含进度条）被压了一下又弹回来（M88）。
+    // 带动画收起：面板 max-height 从当前高度过渡到单行高度，动画结束再撤展开样式。
+    // 注意 max-height 作用于**内容盒**：要先把 padding 扣掉，否则收起第一帧会先「长高」几像素（M88）。
     try {
       var nr0 = nav.getBoundingClientRect();
       var cs0 = W.getComputedStyle(nav);
@@ -1170,6 +1287,7 @@
     } catch (e) { }
     navCollapseTimer = setTimeout(function () {
       st.classList.remove('is-navopen');
+      st.style.minHeight = '';
       applyNavLayout(false);
     }, ANIM_AFTER);
   }
@@ -1950,7 +2068,13 @@
       if (S && S.ready) { applyTheme(opt.dark); return true; }
       if (S && S.app && DOC.getElementById('dnd-app')) { applyTheme(opt.dark); return true; }
       var m = parsePage();
-      if (!m) { log('新前端 页面结构不匹配，跳过'); return false; }
+      if (!m) {
+        // 提交后的「已提交」结果页（/work/prompt）：没有题目结构，单独画一张结果卡（M91）
+        var pd = parsePromptPage();
+        if (pd) { applyTheme(opt.dark); buildPromptPage(pd); return true; }
+        log('新前端 页面结构不匹配，跳过');
+        return false;
+      }
       applyTheme(opt.dark);
       build(m);
       // 填空记录反向引用，便于状态刷新
@@ -1968,6 +2092,7 @@
   D.isReady = function () { return !!(S && S.ready); };
   D.isDirty = function () {
     if (!S || !S.ready) return true;
+    if (S.doneState) return false;          // 「已提交」页没有可保存的作答内容（M91）
     try {
       flushAll();               // 先落盘（防抖期间的输入也算改动）
       return snapshot() !== S.snap;

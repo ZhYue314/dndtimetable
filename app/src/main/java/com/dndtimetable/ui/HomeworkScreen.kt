@@ -1502,6 +1502,13 @@ fun HomeworkScreen(
                 injectPcPage(view) {
                     view.postDelayed({ if (detailMode) detailLoading = false }, 250)
                 }
+            } else if (urlHolder.value.contains("/work/view") || urlHolder.value.contains("/work/prompt")) {
+                // 已提交作业的只读页（查看详情）：没有题目容器也按手机布局注入，不要当成失败踢回列表
+                detailReady = true
+                AppLog.a("作业 PC 只读页 host=${urlBrief(urlHolder.value)}")
+                injectPcPage(view) {
+                    view.postDelayed({ if (detailMode) detailLoading = false }, 250)
+                }
             } else {
                 failDetail("页面无可作答内容")
             }
@@ -1788,6 +1795,10 @@ fun HomeworkScreen(
 
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                 urlHolder.value = url
+                // 详情页内的主框架跳转（提交后跳到 /work/prompt、点「修改答案」回作答页等）：
+                // 加载期间先把 WebView 藏起来，等新前端注入完成再显示，
+                // 否则会先闪一下电脑版原生页面（M91 用户反馈）。
+                if (detailMode) detailLoading = true
             }
 
             override fun onPageFinished(view: WebView, url: String) {
@@ -1817,7 +1828,10 @@ fun HomeworkScreen(
                     }
                     return
                 }
-                if (!url.contains("chaoxing.com")) return
+                if (!url.contains("chaoxing.com")) {
+                    if (detailMode) detailLoading = false
+                    return
+                }
                 val wasLogin = loginNeeded
                 loginNeeded = false
                 if (wasLogin) view.scrollTo(0, 0)
@@ -1846,11 +1860,18 @@ fun HomeworkScreen(
                             // 入口页可能还在服务端跳转：稍等，仍停在入口页再判定
                             if (detailMode && !detailReady && pcPageKind(urlHolder.value) == "task") {
                                 probeDetailPage(view)
+                            } else if (detailMode) {
+                                detailLoading = false
                             }
                         }, 2500)
                         else -> {
                             if (detailReady) {
+                                // 「查看详情」（/work/view）等非作答页：沿用「电脑版页面 + 手机布局」，
+                                // 同时把加载态收掉——否则 onPageStarted 藏起来的 WebView 会一直不显示（M91）
                                 AppLog.a("作业 PC 其它页面 host=${urlBrief(url)}")
+                                injectLegacyPcPage(view) {
+                                    view.postDelayed({ if (detailMode) detailLoading = false }, 120)
+                                }
                             } else {
                                 view.postDelayed({
                                     if (detailMode && !detailReady) probeDetailPage(view)

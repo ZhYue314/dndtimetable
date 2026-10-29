@@ -1158,6 +1158,8 @@ fun HomeworkScreen(
     var detailUrl by remember { mutableStateOf("") }
     var detailLoading by remember { mutableStateOf(false) }
     var detailReady by remember { mutableStateOf(false) }
+    // 每次新开作业：第一页就绪后清一次 WebView 历史，避免返回键滚回「上一次打开的作业」页面（M92）
+    var detailHistoryClear by remember { mutableStateOf(false) }
     var detailMenuOpen by remember { mutableStateOf(false) }
     var probeSeq by remember { mutableIntStateOf(0) }
     // 登录是在作答页触发时：登录完成后要回到刚才的作答页
@@ -1384,6 +1386,7 @@ fun HomeworkScreen(
         detailLoading = true
         detailReady = false
         detailMode = true
+        detailHistoryClear = true
         webRef?.settings?.userAgentString = PC_UA
         webRef?.stopLoading()
         webRef?.loadUrl(raw)
@@ -1395,6 +1398,7 @@ fun HomeworkScreen(
         detailMode = false
         detailLoading = false
         detailReady = false
+        detailHistoryClear = false
         detailUrl = ""
         probeSeq++
         jsDialog?.result?.let { runCatching { it.cancel() } }
@@ -1476,6 +1480,14 @@ fun HomeworkScreen(
         }
     }
 
+    /** 新开作业的第一页就绪后清空 WebView 历史（只清一次），防止返回键退回到上一次作业的页面（M92）。 */
+    fun clearDetailHistoryOnce(view: WebView) {
+        if (!detailHistoryClear) return
+        detailHistoryClear = false
+        runCatching { view.clearHistory() }
+        AppLog.a("作业 详情页清空 WebView 历史")
+    }
+
     /** 作答页不可用：提示并回列表（不再回退手机网页端）。 */
     fun failDetail(reason: String) {
         AppLog.w("dndtimetable", "作业 作答页打开失败 原因=$reason")
@@ -1500,6 +1512,7 @@ fun HomeworkScreen(
             if (qn > 0) {
                 detailReady = true
                 injectPcPage(view) {
+                    clearDetailHistoryOnce(view)
                     view.postDelayed({ if (detailMode) detailLoading = false }, 250)
                 }
             } else if (urlHolder.value.contains("/work/view") || urlHolder.value.contains("/work/prompt")) {
@@ -1507,6 +1520,7 @@ fun HomeworkScreen(
                 detailReady = true
                 AppLog.a("作业 PC 只读页 host=${urlBrief(urlHolder.value)}")
                 injectPcPage(view) {
+                    clearDetailHistoryOnce(view)
                     view.postDelayed({ if (detailMode) detailLoading = false }, 250)
                 }
             } else {
@@ -1521,7 +1535,7 @@ fun HomeworkScreen(
         val wv = webRef
         val u = wv?.url.orEmpty()
         val answerPage = u.contains("/work/dowork") || u.contains("/work/task") || u.contains("/work/preview") ||
-            u.contains("/work/prompt")
+            u.contains("/work/prompt") || u.contains("/work/view")
         // 附件/外链等非作答页：返回键先回到作答页，不整个退出作业
         if (!answerPage && wv != null && wv.canGoBack()) {
             wv.stopLoading()
@@ -1853,6 +1867,7 @@ fun HomeworkScreen(
                             detailReady = true
                             AppLog.a("作业 PC 页类型=${pcPageKind(url)} host=${urlBrief(url)}")
                             injectPcPage(view) {
+                                clearDetailHistoryOnce(view)
                                 view.postDelayed({ if (detailMode) detailLoading = false }, 250)
                             }
                         }
@@ -1866,11 +1881,18 @@ fun HomeworkScreen(
                         }, 2500)
                         else -> {
                             if (detailReady) {
-                                // 「查看详情」（/work/view）等非作答页：沿用「电脑版页面 + 手机布局」，
-                                // 同时把加载态收掉——否则 onPageStarted 藏起来的 WebView 会一直不显示（M91）
+                                // 「查看详情」（/work/view）等非作答页：
+                                // 从附件/文档预览返回时也要重新注入新前端，否则会显示电脑版原始页面（M92）
                                 AppLog.a("作业 PC 其它页面 host=${urlBrief(url)}")
-                                injectLegacyPcPage(view) {
-                                    view.postDelayed({ if (detailMode) detailLoading = false }, 120)
+                                if (urlHolder.value.contains("/work/view")) {
+                                    injectPcPage(view) {
+                                        clearDetailHistoryOnce(view)
+                                        view.postDelayed({ if (detailMode) detailLoading = false }, 120)
+                                    }
+                                } else {
+                                    injectLegacyPcPage(view) {
+                                        view.postDelayed({ if (detailMode) detailLoading = false }, 120)
+                                    }
                                 }
                             } else {
                                 view.postDelayed({

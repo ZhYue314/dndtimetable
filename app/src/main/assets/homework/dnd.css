@@ -19,9 +19,14 @@ html.dnd-ps{
   --dnd-shadow:0 1px 2px rgba(17,24,39,.04);
   --dnd-shadow2:0 8px 24px rgba(17,24,39,.10);
   --dnd-sticky-h:84px;
-  --dnd-bar-bg:rgba(242,243,245,.86);
-  /* 展开题号面板时的吸顶条底色：只比收起时再透一点，**绝不变成不透明**（M91 用户反馈） */
-  --dnd-bar-bg-open:rgba(242,243,245,.74);
+  /* 吸顶条底色（M92 第三次调整）：用户反复强调「进度条的背景是不透明的」——只降 alpha 在
+     深色/浅色页面下仍像一条实心色带（下面压的多是同色卡片），所以这里做**毛玻璃**：
+     低 alpha 底色 + backdrop 模糊，滚动时下面内容明显透上来并被糊开，一眼就是半透明。 */
+  --dnd-bar-bg:rgba(242,243,245,.46);
+  /* 展开题号面板时再透一点（面板本身是不透明的，吸顶条不必跟着变实心） */
+  --dnd-bar-bg-open:rgba(242,243,245,.32);
+  --dnd-track:rgba(17,24,39,.12);
+  --dnd-bar-line:rgba(17,24,39,.08);
   /* 统一动效（M87）：页面里所有动画都用同一时长 + 同一缓动（JS 里 ANIM / EASE_CSS / TAP 同值），
      避免「有的快有的慢、有的顺有的顿」；TAP 只用于按压/选中这类小反馈。 */
   --dnd-anim:260ms;
@@ -46,8 +51,10 @@ html.dnd-ps.dnd-dark{
   --dnd-err:#f0605f;
   --dnd-shadow:0 1px 2px rgba(0,0,0,.35);
   --dnd-shadow2:0 8px 24px rgba(0,0,0,.5);
-  --dnd-bar-bg:rgba(14,15,17,.86);
-  --dnd-bar-bg-open:rgba(14,15,17,.74);
+  --dnd-bar-bg:rgba(14,15,17,.46);
+  --dnd-bar-bg-open:rgba(14,15,17,.32);
+  --dnd-track:rgba(255,255,255,.20);
+  --dnd-bar-line:rgba(255,255,255,.08);
 }
 
 /* ---------- 页面底座 ---------- */
@@ -148,7 +155,11 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   margin:0 -12px 8px;
   padding:6px 12px 7px;
   background:var(--dnd-bar-bg);
-  border-bottom:1px solid var(--dnd-line);
+  /* M92：毛玻璃——低 alpha 底色 + 背景模糊（下面滚过的题目内容会被糊开透上来），
+     深/浅色页面下一眼就能看出是半透明而不是一条实心色带。 */
+  -webkit-backdrop-filter:blur(14px) saturate(180%);
+  backdrop-filter:blur(14px) saturate(180%);
+  border-bottom:1px solid var(--dnd-bar-line);
   /* 展开/收起时底色在半透明与「更透一点」之间平滑过渡（M91）。
      注意：**不能再过渡到不透明的 --dnd-card**——M90 就是这么做的，用户反馈「题号选择器上的
      进度条背景变成不透明的背景」；展开后的题号面板是独立悬浮窗，自带不透明底，吸顶条保持
@@ -186,7 +197,8 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   flex:1 1 auto;
   height:3px;
   border-radius:2px;
-  background:var(--dnd-line2);
+  /* 轨道也改成半透明（M92）：全局不透明色会在这条半透明吸顶条上变成一根「实心灰线」 */
+  background:var(--dnd-track);
   overflow:hidden;
 }
 
@@ -250,7 +262,7 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   overflow-x:auto;
   overflow-y:hidden;
   padding:1px 0 1px;
-  margin:0 -2px;
+  margin:0;
   scrollbar-width:none;
   scroll-behavior:auto;
   -webkit-overflow-scrolling:touch;
@@ -278,25 +290,21 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   box-shadow:var(--dnd-shadow2);
 }
 
-#dnd-app .dnd-sticky.is-navopen .dnd-nav-sep{ display:none; }
-
-/* 多行题号：固定 10 列等宽（3 位数也放得下、一行正好 10 个），字号略降 */
-#dnd-app .dnd-sticky.is-navopen .dnd-nav-item{
-  flex:0 0 calc((100% - 54px) / 10);
-  width:calc((100% - 54px) / 10);
-  min-width:0;
-  padding:0 1px;
-  font-size:11.5px;
-}
+#dnd-app .dnd-nav-sep{ display:none; }   /* 分段竖线：会占位导致单行挤不下 10 个题号，统一不显示（M92） */
 
 #dnd-app .dnd-nav::-webkit-scrollbar{ display:none; }
 
+/* 题号框：固定 10 列等宽（3 位数也放得下、一行正好 10 个）。
+   M92：单行（收起）状态也用同一套宽度——原来单行是 auto 宽度能挤下 11 个、多行是 10 个，
+   两种状态切换时题框尺寸会变、动画会「卡一下」（用户反馈）。统一成 10 列后两边完全一致。
+   百分比按各自容器内容宽算：收起时 = 吸顶条内容宽，展开时 = 悬浮面板内容宽，两者相等。 */
 #dnd-app .dnd-nav-item{
   position:relative;
-  flex:0 0 auto;
-  min-width:31px;
+  flex:0 0 calc((100% - 54px) / 10);
+  width:calc((100% - 54px) / 10);
+  min-width:0;
   height:30px;
-  padding:0 5px;
+  padding:0 2px;
   border:1px solid var(--dnd-line2);
   border-radius:8px;
   background:transparent;
@@ -316,8 +324,6 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
 #dnd-app .dnd-nav-item.is-done{ border-color:var(--dnd-brand); background:var(--dnd-brand); color:#fff; }
 
 #dnd-app .dnd-nav-item.is-active{ border-color:var(--dnd-brand); background:var(--dnd-brand-weak); color:var(--dnd-brand); }
-
-#dnd-app .dnd-nav-sep{ flex:0 0 auto; width:1px; height:20px; margin:7px 2px; background:var(--dnd-line2); }
 
 /* ---------- 大题分段标题 ---------- */
 
@@ -941,7 +947,29 @@ html.dnd-ps .toolTipBox .popWord{
 
 html.dnd-ps .toolTipBox img{ max-width:100%!important; }
 
-html.dnd-ps .maskDiv{ z-index:2147482000!important; }
+/* 页面自带弹层（#workpop / #hintPop / #worktoast 等）：
+   1) 抬到 App 自己的提交确板（2147483400）之上——否则点「提交」后页面弹确认框时，它会被
+      正在下滑的确认面板/灰罩盖住，先暗一下再变亮（M92 用户反馈「闪一下」）；
+   2) 补入场动画：页面是 jQuery .show() 直接出现在屏幕中央，没有任何过渡（用户反馈
+      「没有动画、由被压缩状态闪为正常状态」）。display:none → block 时动画会自动重播。 */
+html.dnd-ps .maskDiv,
+html.dnd-ps .mask-no-bg{
+  z-index:2147483600!important;
+/* fill-mode 用 backwards 而不是 both：入场时首帧就是缩小/透明，动画结束把样式交还给
+   正常样式（页面关闭弹层时会自己 fadeOut，若动画把 opacity 钉在 1 会关不掉）。 */
+  animation:dnd-popin-mask 180ms var(--dnd-ease) backwards;
+}
+
+@keyframes dnd-popin-mask{ from{ opacity:0; } to{ opacity:1; } }
+
+@keyframes dnd-popin-card{ from{ opacity:0; scale:.92; } to{ opacity:1; scale:1; } }
+
+html.dnd-ps .maskDiv .popDiv,
+html.dnd-ps .maskDiv .popSetDiv,
+html.dnd-ps .mask-no-bg .popDiv{
+  animation:dnd-popin-card 220ms var(--dnd-ease) backwards;
+  transform-origin:50% 50%;
+}
 
 html.dnd-ps .maskDiv .popDiv, html.dnd-ps .maskDiv .popSetDiv{
   width:calc(100% - 48px)!important;
@@ -1227,6 +1255,76 @@ html.dnd-ps.dnd-donepage .bodyImg{ display:none!important; }
   color:var(--dnd-text2);
   font-weight:500;
 }
+
+/* ---------- 「查看详情」只读预览页（网页 /work/view，M92） ---------- */
+/* 原页面是「电脑版页面 + 手机布局」兜底：白底/黑字、空的答案框，深色下显示错乱（用户反馈）。
+   这里和作答页共用卡片体系，只多「我的答案 / 正确答案 / 本题得分」三块。 */
+
+#dnd-app.dnd-app-view{ padding-bottom:calc(28px + env(safe-area-inset-bottom)); }
+
+#dnd-app .dnd-vq-ans{
+  margin-top:12px;
+  padding:12px;
+  border-radius:12px;
+  background:var(--dnd-card2);
+  border:1px solid var(--dnd-line);
+}
+
+#dnd-app .dnd-vq-right{
+  margin-top:10px;
+  padding:12px;
+  border-radius:12px;
+  background:transparent;
+  border:1px dashed var(--dnd-line2);
+}
+
+#dnd-app .dnd-vq-label{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  margin-bottom:8px;
+  font-size:12.5px;
+  font-weight:600;
+  color:var(--dnd-text2);
+  letter-spacing:.2px;
+}
+
+#dnd-app .dnd-vq-right .dnd-vq-label{ color:var(--dnd-ok); }
+
+#dnd-app .dnd-vq-got{
+  height:20px;
+  padding:0 8px;
+  border-radius:999px;
+  display:inline-flex;
+  align-items:center;
+  background:var(--dnd-ok);
+  color:#fff;
+  font-size:11.5px;
+  font-weight:600;
+}
+
+#dnd-app .dnd-vq-empty{
+  margin:0;
+  font-size:14px;
+  color:var(--dnd-text3);
+}
+
+#dnd-app .dnd-vq-rich{ font-size:15.5px; }
+
+#dnd-app .dnd-vq-rich img{ border-radius:8px; }
+
+/* 题干/答案里的 Word 富文本标题（粘贴进 UEditor 会带 h1/h2），压成正常字号，别一个字占一行 */
+#dnd-app .dnd-stem h1,
+#dnd-app .dnd-stem h2,
+#dnd-app .dnd-stem h3,
+#dnd-app .dnd-stem h4{ font-size:16.5px; line-height:1.6; font-weight:700; margin:10px 0 6px; }
+
+#dnd-app .dnd-stem h1:first-child,
+#dnd-app .dnd-stem h2:first-child,
+#dnd-app .dnd-stem h3:first-child{ margin-top:0; }
+
+/* 只读页附件：没有删除按钮，点一下打开 */
+#dnd-app .dnd-view-atts .dnd-attach{ cursor:pointer; }
 
 /* ---------- 元素重置（避免被电脑版页面自身的全局样式影响） ---------- */
 

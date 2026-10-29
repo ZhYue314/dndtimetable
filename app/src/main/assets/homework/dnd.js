@@ -284,6 +284,197 @@
     log('新前端 已提交页 时间=' + (d.time || '-') + ' 分数=' + (d.score || '-') + ' 动作=' + d.acts.length);
   }
 
+  /* ---------------- 「查看详情」只读预览页（/work/view，M92） ---------------- */
+  /**
+   * 已交作业的「查看详情」页：没有 #submitForm（不能作答），但 #fanyaMarking 里是
+   * 「题目 + 我的答案 + 正确答案 + 得分」。以前这种页会回退到「电脑版页面 + 手机布局」，
+   * 电脑版白底/黑字在深色模式下显示错乱（用户反馈：预览界面是原始网页样式）。
+   * 这里把题目/答案读出来，重画成和作答页同款的只读卡片。
+   */
+  function parseViewPage() {
+    try {
+      var root = byId('fanyaMarking');
+      if (!root) return null;
+      if (byId('submitForm')) return null;                 // 可作答页交给 parsePage
+      if (!root.querySelector('.questionLi')) return null; // 没题目结构：不接管
+      var titleEl = root.querySelector('h2.mark_title');
+      var v = {
+        title: titleEl ? norm(txt(titleEl)) : '作业详情',
+        meta: [], score: '', sections: [], all: []
+      };
+      var info = root.querySelector('.infoHead');
+      if (info) {
+        Array.prototype.forEach.call(info.children, function (c) {
+          if (c.tagName === 'SPAN' || c.tagName === 'P') {
+            var t = norm(txt(c));
+            if (t) v.meta.push(t);
+          }
+        });
+      }
+      var scoreEl = root.querySelector('span.resultNum') || root.querySelector('.resultNum');
+      if (scoreEl) v.score = norm(txt(scoreEl));
+
+      var idx = 0;
+      function parseViewQuestion(el) {
+        var qid = String(el.id || '').replace(/^question/, '');
+        var h3 = el.querySelector('h3.mark_name');
+        var typeSpan = h3 ? h3.querySelector('span.colorShallow') : null;
+        var label = typeSpan ? norm(txt(typeSpan)).replace(/^[（(]/, '').replace(/[)）]$/, '') : '';
+        var parts = label.split(/[,，]/);
+        var rec = {
+          idx: idx, id: qid, no: idx + 1,
+          typeName: (parts[0] || '题目').trim(),
+          score: (parts[1] || '').trim(),
+          stem: '', stemAtts: [], ans: '', ansAtts: [], ansEmpty: true,
+          myScore: '', right: '', rightAtts: []
+        };
+        idx++;
+        if (h3) {
+          var nm = norm(txt(h3)).match(/^\s*(\d+)\s*[.、．]/);
+          if (nm) rec.no = parseInt(nm[1], 10);
+        }
+        // 题干：优先 .qtContent（Word 富文本都在里面），否则用 h3 去掉类型标签
+        var stemEl = h3 ? h3.querySelector('.qtContent') : null;
+        var stemSrc = '';
+        if (stemEl) {
+          stemSrc = stemEl.innerHTML;
+        } else if (h3) {
+          var clone = h3.cloneNode(true);
+          var sp = clone.querySelector('span.colorShallow');
+          if (sp && sp.parentNode) sp.parentNode.removeChild(sp);
+          qsa('.aiAssistant', clone).forEach(function (b) { if (b.parentNode) b.parentNode.removeChild(b); });
+          stemSrc = clone.innerHTML;
+        }
+        if (stemSrc) {
+          var s = splitEssayHTML(stemSrc);
+          rec.stem = tidyRich(s.html);
+          rec.stemAtts = s.atts;
+        }
+        // 我的答案 + 本题得分
+        var ansDl = el.querySelector('.mark_answer dl.mark_fill.colorDeep') ||
+          el.querySelector('.mark_answer dl.mark_fill');
+        if (ansDl) {
+          var sc = ansDl.querySelector('.mark_score .totalScore') || ansDl.querySelector('.totalScore');
+          if (sc) rec.myScore = norm(txt(sc));
+          var dd = ansDl.querySelector('dd.stuAnswerContent') || ansDl.querySelector('dd');
+          if (dd) {
+            var a = splitEssayHTML(dd.innerHTML);
+            rec.ans = tidyRich(a.html);
+            rec.ansAtts = a.atts;
+          }
+        }
+        rec.ansEmpty = !hasAnswer(rec.ans) && !(rec.ansAtts && rec.ansAtts.length);
+        // 正确答案（老师填了才会显示）
+        var rightDD = el.querySelector('dd.rightAnswerContent') ||
+          el.querySelector('.mark_answer dl.mark_fill.colorGreen dd');
+        if (rightDD) {
+          var rr = splitEssayHTML(rightDD.innerHTML);
+          rec.right = tidyRich(rr.html);
+          rec.rightAtts = rr.atts;
+        }
+        return rec;
+      }
+      function pushSec(title, qEls) {
+        if (!qEls.length) return;
+        var sec = { title: title, questions: [] };
+        qEls.forEach(function (qEl) {
+          var q = parseViewQuestion(qEl);
+          sec.questions.push(q);
+          v.all.push(q);
+        });
+        v.sections.push(sec);
+      }
+      var items = qsa('.mark_item', root);
+      if (items.length) {
+        items.forEach(function (item) {
+          pushSec(norm(txt(item.querySelector('h2.type_tit') || null)), qsa('.questionLi', item));
+        });
+      }
+      if (!v.all.length) pushSec('', qsa('.questionLi', root));
+      if (!v.all.length) return null;
+      return v;
+    } catch (e) { return null; }
+  }
+
+  /** 只读页附件行（复用附件条样式，点一下走页面原来的附件读取接口）。 */
+  function viewAttsHTML(list, bag) {
+    if (!list || !list.length) return '';
+    var html = '<div class="dnd-atts dnd-view-atts"><div class="dnd-atts-title">附件</div>';
+    list.forEach(function (a) {
+      var i = bag.all.length;
+      bag.all.push(a);
+      html += '<div class="dnd-attach" data-i="' + i + '">' +
+        '<span class="dnd-attach-ico">📎</span>' +
+        '<span class="dnd-attach-info"><b>' + esc(a.name) + '</b><i>' +
+        esc(String(a.type || 'file').toUpperCase() + (a.size ? ' · ' + a.size : '')) +
+        '</i></span></div>';
+    });
+    return html + '</div>';
+  }
+
+  /** 只读题卡：题干 / 我的答案（含得分）/ 正确答案 / 附件。 */
+  function viewCardHTML(q, bag) {
+    var html = '<section class="dnd-card dnd-vq" data-q="' + q.idx + '">' +
+      '<div class="dnd-qhead">' +
+      '<span class="dnd-no">' + q.no + '</span>' +
+      '<span class="dnd-tag">' + esc(q.typeName) + '</span>' +
+      (q.score ? '<span class="dnd-score">' + esc(q.score) + '</span>' : '') +
+      '</div>' +
+      '<div class="dnd-stem">' + (q.stem || '<p class="dnd-vq-empty">（题干为空）</p>') + '</div>' +
+      viewAttsHTML(q.stemAtts, bag) +
+      '<div class="dnd-vq-ans">' +
+      '<div class="dnd-vq-label"><span>我的答案</span>' +
+      (q.myScore ? '<b class="dnd-vq-got">' + esc(q.myScore) + '</b>' : '') + '</div>' +
+      (q.ansEmpty
+        ? '<p class="dnd-vq-empty">未作答</p>'
+        : '<div class="dnd-stem dnd-vq-rich">' + q.ans + '</div>' + viewAttsHTML(q.ansAtts, bag)) +
+      '</div>';
+    var hasRight = hasAnswer(q.right) || (q.rightAtts && q.rightAtts.length);
+    if (hasRight) {
+      html += '<div class="dnd-vq-right">' +
+        '<div class="dnd-vq-label"><span>正确答案</span></div>' +
+        '<div class="dnd-stem dnd-vq-rich">' + (q.right || '') + '</div>' +
+        viewAttsHTML(q.rightAtts, bag) +
+        '</div>';
+    }
+    return html + '</section>';
+  }
+
+  function buildViewPage(v) {
+    DOC.documentElement.classList.add('dnd-ps', 'dnd-viewpage');
+    var app = DOC.createElement('div');
+    app.id = 'dnd-app';
+    app.className = 'dnd-app-view';
+    var chips = v.meta.map(function (t) { return '<span class="dnd-chip">' + esc(t) + '</span>'; }).join('');
+    if (v.score) chips += '<span class="dnd-chip is-brand">得分 <b>' + esc(v.score) + '</b></span>';
+    var bag = { all: [] };
+    var html = '<div class="dnd-hero">' +
+      '<h1 class="dnd-hero-title">' + esc(v.title) + '</h1>' +
+      (chips ? '<div class="dnd-hero-meta">' + chips + '</div>' : '') +
+      '</div>';
+    v.sections.forEach(function (sec) {
+      if (sec.title) html += '<div class="dnd-sec">' + esc(sec.title) + '</div>';
+      sec.questions.forEach(function (q) { html += viewCardHTML(q, bag); });
+    });
+    app.innerHTML = html;
+    DOC.body.appendChild(app);
+    S = {
+      m: v, recs: [], cards: [], done: {}, active: 0, snap: '', ready: true, viewState: true,
+      navCells: null, toolsFor: null, scrollRAF: 0, navRAF: 0, jumpLock: 0,
+      toolsGrow: 0, toolsBaseH: 0, toolsPanelH: 0, navScrollLeft: 0, toolColor: '',
+      sheetTimer: 0, sheetHideTimer: 0, caretAt: 0, caretFor: null
+    };
+    S.app = app;
+    qsa('.dnd-view-atts .dnd-attach', app).forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var a = bag.all[parseInt(btn.getAttribute('data-i'), 10)];
+        if (a) previewAttach(a);
+      });
+    });
+    lazyImages(app);
+    log('新前端 只读预览页 题目=' + v.all.length + ' 得分=' + (v.score || '-'));
+  }
+
   /* ---------------- 渲染 ---------------- */
   function heroHTML(m) {
     var chips = m.meta.map(function (t) { return '<span class="dnd-chip">' + esc(t) + '</span>'; }).join('');
@@ -577,8 +768,21 @@
     return { html: wrap.innerHTML, atts: atts };
   }
 
-  function ueEssayHTML(r) {
-    var html = normalizeHTML(r.ui.body);
+  /** 只读预览用：删掉 Word 粘贴带出来的一堆空段（<p><br></p>），否则行距被撑成两倍。 */
+  function tidyRich(html) {
+    try {
+      var d = DOC.createElement('div');
+      d.innerHTML = String(html || '');
+      qsa('p', d).forEach(function (p) {
+        if (p.querySelector('img,iframe,table,video,hr')) return;
+        if (norm(p.textContent) !== '') return;
+        if (p.parentNode) p.parentNode.removeChild(p);
+      });
+      return d.innerHTML;
+    } catch (e) { return String(html || ''); }
+  }
+
+  function ueEssayHTML(r) {    var html = normalizeHTML(r.ui.body);
     (r.att || []).forEach(function (a) {
       if (a.uploading || !a.obj) return;
       html += ueAttachHTML(a);
@@ -2072,6 +2276,9 @@
         // 提交后的「已提交」结果页（/work/prompt）：没有题目结构，单独画一张结果卡（M91）
         var pd = parsePromptPage();
         if (pd) { applyTheme(opt.dark); buildPromptPage(pd); return true; }
+        // 已交作业的「查看详情」只读页（/work/view）：重画成只读预览卡（M92）
+        var pv = parseViewPage();
+        if (pv) { applyTheme(opt.dark); buildViewPage(pv); return true; }
         log('新前端 页面结构不匹配，跳过');
         return false;
       }
@@ -2093,6 +2300,7 @@
   D.isDirty = function () {
     if (!S || !S.ready) return true;
     if (S.doneState) return false;          // 「已提交」页没有可保存的作答内容（M91）
+    if (S.viewState) return false;          // 「查看详情」只读预览页同理（M92）
     try {
       flushAll();               // 先落盘（防抖期间的输入也算改动）
       return snapshot() !== S.snap;
@@ -2106,18 +2314,40 @@
   /** 调试用：最近一次键盘避让的计算过程。 */
   D.dbg = function () { return S ? S.dbg || null : null; };
 
+  /** 当前焦点框是否已经吸附在键盘上方（普通框底边贴键盘顶，超高框顶部对齐）。 */
+  function caretAligned(box) {
+    try {
+      if (!box || !S || !S.ime) return true;
+      var sticky = byId('dnd-sticky');
+      var top = (sticky ? sticky.offsetHeight : 84) + 10;
+      var toolsRow = byId('dnd-toolsrow');
+      var toolsOpen = !!(S.toolsFor && toolsRow && !toolsRow.hidden);
+      var toolsExtra = toolsOpen ? ((S.toolsPanelH || 0) + 8) : 0;
+      var visibleBottom = W.innerHeight - S.ime - 8 - toolsExtra;
+      if (visibleBottom - top < 120) return true;
+      var r = box.getBoundingClientRect();
+      if (r.height <= (visibleBottom - top) * 0.92) {
+        return Math.abs(r.bottom - visibleBottom) <= 8;
+      }
+      return Math.abs(r.top - (top + 6)) <= 12;
+    } catch (e) { return true; }
+  }
+
   /**
    * 键盘已经展开时切换答题框（M86）：
    * 焦点变了但键盘高度没变，系统不会再有 IME 动画事件、原生也就不会回调，
    * 所以这里自己把新焦点框滚到键盘上方——效果和「键盘刚弹出来」时完全一致。
    * 原生回调/工具条刚同步过同一个框时不重复滚动，避免两次滚动互相拆台。
+   * M92：去重前先确认它**确实还贴着键盘**——连续在两道题之间来回切时，第二次回到同一个框
+   * 会被「刚对齐过」直接跳过，哪怕上一次滚动已经把它带偏，表现为「吸附动画偶现失效」。
    */
   function followCaretOnFocus(el) {
     if (!el) return;
     setTimeout(function () {
       if (!S || !S.ime) return;                                        // 键盘没开：交给原生 IME 回调
       if (DOC.activeElement !== el) return;                            // 焦点又变了：交给那一次
-      if (S.caretFor === el && Date.now() - (S.caretAt || 0) < 420) return;
+      var box = el.closest ? (el.closest('.dnd-ed') || el.closest('.dnd-blank') || el) : el;
+      if (S.caretFor === el && Date.now() - (S.caretAt || 0) < 420 && caretAligned(box)) return;
       try { D.ensureCaretVisible(S.ime, true, S.imeAnimDur || ANIM); } catch (e) { }
     }, 120);
   }
@@ -2153,6 +2383,13 @@
         }
       }
       if (!ime) {
+        // 键盘收起：还没跑完的「吸附校准」全部作废，否则会拿旧位置把页面又滚回去（M92）
+        S.caretGen = (S.caretGen || 0) + 1;
+        if (S.caretCal) {
+          clearTimeout(S.caretCal[0]);
+          clearTimeout(S.caretCal[1]);
+          S.caretCal = null;
+        }
         // 键盘收起：工具条失去依附对象，直接淡出收起（M85，避免一条空白工具条贴在屏幕底部）
         if (toolsOpenT) {
           var rowH = toolsRowT;
@@ -2266,12 +2503,24 @@
       // 滚完再校准两次：懒加载图片/工具条定位会让上方布局轻微变化（M84）。
       // 校准用「当前」键盘高度 S.ime：键盘已经收起（用户点了题干空白处）时就别再用旧值把
       // 预留空间和位置又算回来（M88，否则会闪回页首）。
-      setTimeout(function () {
-        try { D.ensureCaretVisible(S && S.ime ? S.ime : 0, false, dur); } catch (e4) { }
-      }, dur + 150);
-      setTimeout(function () {
-        try { D.ensureCaretVisible(S && S.ime ? S.ime : 0, false, dur); } catch (e5) { }
-      }, dur + 520);
+      // M92：连续快速切题时，上一次留下的校准回调会按「新焦点」重算位置，可能把正在播放的
+      // 吸附动画打断成瞬移（用户反馈「偶现动画失效」）——用代数号作废旧回调，只保留最新一次。
+      var gen = (S.caretGen || 0) + 1;
+      S.caretGen = gen;
+      if (S.caretCal) {
+        clearTimeout(S.caretCal[0]);
+        clearTimeout(S.caretCal[1]);
+      }
+      S.caretCal = [
+        setTimeout(function () {
+          if (!S || S.caretGen !== gen) return;
+          try { D.ensureCaretVisible(S.ime ? S.ime : 0, false, dur); } catch (e4) { }
+        }, dur + 150),
+        setTimeout(function () {
+          if (!S || S.caretGen !== gen) return;
+          try { D.ensureCaretVisible(S.ime ? S.ime : 0, false, dur); } catch (e5) { }
+        }, dur + 520)
+      ];
       startCaretWatch(ime);
       log('新前端 键盘避让 ime=' + ime + ' → ' + Math.round(target) + ' dur=' + dur + ' tools=' + toolsExtra);
       return true;
@@ -2321,6 +2570,9 @@
       cancelScrollAnim();
       cancelNavScroll();
       if (S && S.imeWatch) { try { clearInterval(S.imeWatch); } catch (e0) { } }
+      if (S && S.caretCal) {
+        try { clearTimeout(S.caretCal[0]); clearTimeout(S.caretCal[1]); } catch (e0b) { }
+      }
       var row = byId('dnd-toolsrow'); if (row && row.parentNode) row.parentNode.removeChild(row);
       var app = byId('dnd-app'); if (app && app.parentNode) app.parentNode.removeChild(app);
       var bar = byId('dnd-exit-orig'); if (bar && bar.parentNode) bar.parentNode.removeChild(bar);

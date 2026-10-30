@@ -91,6 +91,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -344,7 +345,7 @@ fun App(
         // 顶级页左右滑切换（顺序 = 底部导航：作业 / 首页 / 课表 / 设置）。
         // 课表页把周日手势限制在网格区域，标题/工具条区域留给这里切页面，避免与「切周」抢手势。
         val swipeThreshold = with(LocalDensity.current) { 96.dp.toPx() }
-        val swipeMod = if (screen in TopTabs && !homeworkDetailOpen) {
+        val swipeMod = if (screen in TopTabs && screen != Screen.Homework && !homeworkDetailOpen) {
             Modifier.pointerInput(screen) {
                 var total = 0f
                 detectHorizontalDragGestures(
@@ -461,21 +462,23 @@ fun App(
     val shownOptions = if (!guideSeen) up.options else up.options.filterNot { it.version in updDismissed }
     var updSelected by remember { mutableStateOf<String?>(null) }
     val selectedOpt = shownOptions.find { it.version == updSelected } ?: shownOptions.firstOrNull()
-    if (up.phase == UpdatePhase.READY && !updHidden && selectedOpt != null) {
+    // 下载期间弹窗保持打开并显示进度条；完成/失败后在 onDone 里关闭再拉起安装器
+    val downloading = up.phase == UpdatePhase.DOWNLOADING
+    if ((up.phase == UpdatePhase.READY || downloading) && !updHidden && selectedOpt != null) {
         AlertDialog(
-            onDismissRequest = { updHidden = true },   // 点外面/返回 = 仅本次关闭，不屏蔽
-            title = { Text("发现新版本") },
+            onDismissRequest = { if (!downloading) updHidden = true },   // 下载中不允许点外面关闭
+            title = { Text(if (downloading) "正在下载更新" else "发现新版本") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("当前版本 v${up.current ?: "?"}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     shownOptions.forEach { opt ->
                         val sel = opt.version == selectedOpt.version
                         Row(
-                            Modifier.fillMaxWidth().clickable { updSelected = opt.version },
+                            Modifier.fillMaxWidth().clickable(enabled = !downloading) { updSelected = opt.version },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (shownOptions.size > 1) {
-                                RadioButton(selected = sel, onClick = { updSelected = opt.version })
+                                RadioButton(selected = sel, onClick = { updSelected = opt.version }, enabled = !downloading)
                             }
                             Text(
                                 "v${opt.version}（${if (opt.isTest) "测试版" else "正式版"}）",
@@ -490,24 +493,47 @@ fun App(
                         selectedOpt.notes ?: "（本次更新暂无更新说明）",
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (downloading) {
+                        Spacer(Modifier.height(4.dp))
+                        val p = up.progress
+                        if (p != null) {
+                            LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().height(6.dp))
+                            Text(
+                                "下载中 ${(p * 100).toInt()}%",
+                                fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            LinearProgressIndicator(Modifier.fillMaxWidth().height(6.dp))
+                            Text("下载中…", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
                 }
             },
             confirmButton = {
-                TextButton({
-                    updHidden = true
-                    AppLog.a("更新弹窗 点击更新 ${selectedOpt.version}")
-                    vm.downloadUpdate(selectedOpt) { f -> if (f != null) installApk(appContext, f) }
-                }) { Text("更新 v${selectedOpt.version}") }
+                TextButton(
+                    enabled = !downloading,
+                    onClick = {
+                        AppLog.a("更新弹窗 点击更新 ${selectedOpt.version}")
+                        vm.downloadUpdate(selectedOpt) { f ->
+                            updHidden = true
+                            if (f != null) installApk(appContext, f)
+                        }
+                    }
+                ) { Text(if (downloading) "更新中…" else "更新 v${selectedOpt.version}") }
             },
             dismissButton = {
                 Row {
                     // 跳过 = 屏蔽本次展示的版本（更新版本出现后重新提示）
-                    TextButton({
-                        updHidden = true
-                        vm.dismissUpdate(shownOptions.map { it.version })
-                    }) { Text("跳过此版本") }
+                    TextButton(
+                        enabled = !downloading,
+                        onClick = {
+                            updHidden = true
+                            vm.dismissUpdate(shownOptions.map { it.version })
+                        }
+                    ) { Text("跳过此版本") }
                     // 关闭 = 仅本次
-                    TextButton({ updHidden = true }) { Text("关闭") }
+                    TextButton(enabled = !downloading, onClick = { updHidden = true }) { Text("关闭") }
                 }
             }
         )

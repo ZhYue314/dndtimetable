@@ -213,7 +213,8 @@ fun AboutScreen(vm: MainViewModel, onBack: () -> Unit, onPermissions: () -> Unit
                         up.options.firstOrNull()?.version?.let { "已跳过 v$it" } ?: "已是最新"
                     up.phase == UpdatePhase.READY && updVisible.size > 1 -> "发现 ${updVisible.size} 个版本"
                     up.phase == UpdatePhase.READY -> "发现 v${updVisible.first().version}"
-                    up.phase == UpdatePhase.DOWNLOADING -> "下载中…"
+                    up.phase == UpdatePhase.DOWNLOADING ->
+                        up.progress?.let { "下载中 ${(it * 100).toInt()}%" } ?: "下载中…"
                     up.phase == UpdatePhase.LATEST -> "已是最新"
                     up.phase == UpdatePhase.FAILED -> "暂无更新"
                     else -> "检查"

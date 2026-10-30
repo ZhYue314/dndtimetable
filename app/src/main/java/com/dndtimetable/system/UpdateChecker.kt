@@ -3,13 +3,14 @@ package com.dndtimetable.system
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import org.json.JSONObject
 
 /**
- * 应用内更新：查最新 Release（tag 形如 v1.0 / v1.1-test），有新 APK 则下载到缓存后走系统安装。
- * 双源按序尝试（同调休表思路，先成功先用），**两个仓库（正式/测试）都走同样的双源**：
- * 1. github.com 的 latest 下载直链——302 的 Location 里就带 tag 与下载地址，不占 API 限额、国内通常更稳；
- * 2. GitHub API JSON——兜底（tag_name + assets + body 更新说明）。
+ * 应用内更新：查最新版本（tag 形如 v1.0 / v1.1-test），有新 APK 则下载到缓存后走系统安装。
+ * 源 0（首选）：自托管更新清单 [MANIFEST_BASE]/update.json——一个请求拿到版本、说明和多镜像直链，
+ * 国内经 Cloudflare Pages CDN 下载（比被墙的 github.com 直链快一个数量级）。
+ * 源 1/2（清单缺失时兜底）：github.com latest 302 取 tag → GitHub API JSON（tag_name/assets/body）。
  * 全失败返回 null（调用方显示「暂无更新」，不打扰）。
  * 版本规范见项目书 03-standards §1.11：正式 `X.Y`、测试 `X.Y-test`，同号时正式 > 测试。
  */
@@ -20,20 +21,51 @@ object UpdateChecker {
     /** 测试仓库（只收 X.Y-test；App 端 pickOptions 校验，不带后缀的版本会被忽略）。 */
     const val TEST_REPO = "ZhYue314/dndtimetable-test"
 
+    /** 更新清单/APK 根地址（Cloudflare Pages 项目域名，末尾不带 /）；空白 = 关闭 Pages 源。 */
+    const val MANIFEST_BASE = "https://dndtimetable.pages.dev"
+
     private fun apiUrl(repo: String) = "https://api.github.com/repos/$repo/releases/latest"
     private fun latestApkUrl(repo: String) = "https://github.com/$repo/releases/latest/download/app-release.apk"
 
     data class Latest(
         val version: String,
-        val apkUrl: String,
         val repo: String = REPO,
-        val notes: String? = null
+        val notes: String? = null,
+        /** 清单给的 APK 大小/哈希（下载后校验；GitHub 源没有则为 null）。 */
+        val size: Long? = null,
+        val sha256: String? = null
     ) {
         /** 测试版 = 版本号带 `-` 后缀（如 1.1-test）；标签展示与候选压制都按它判定。 */
         val isTest: Boolean get() = '-' in version
     }
 
     fun fetchLatest(repo: String = REPO): Latest? = fromRedirect(repo) ?: fromApi(repo)
+
+    /** 清单地址；[MANIFEST_BASE] 未配置时返回 null（功能关闭）。 */
+    private fun manifestUrl(test: Boolean): String? {
+        val base = MANIFEST_BASE.trim().trimEnd('/')
+        return if (base.isEmpty()) null else base + if (test) "/update-test.json" else "/update.json"
+    }
+
+    /** 源 0：自托管清单——版本/说明/大小/哈希一次拿全；失败返回 null 由调用方回落 GitHub。 */
+    fun fetchManifest(test: Boolean = false): Latest? {
+        val url = manifestUrl(test) ?: return null
+        val parsed = HolidayFetcher.fetch(url)?.let(UpdateManifest::parse) ?: return null
+        return Latest(parsed.version, if (test) TEST_REPO else REPO, parsed.notes, parsed.size, parsed.sha256)
+    }
+
+    /** Pages 上的 APK 直链（发版脚本约定路径 `/apk/v<版本>/app-release.apk`）；未配置根地址返回 null。 */
+    private fun pagesApkUrl(version: String): String? {
+        val base = MANIFEST_BASE.trim().trimEnd('/')
+        return if (base.isEmpty()) null else "$base/apk/v$version/app-release.apk"
+    }
+
+    /** 下载候选链（固定顺序）：① Pages → ② gh-proxy 镜像 → ③ GitHub Release 直链。 */
+    fun downloadCandidates(repo: String, version: String): List<String> = listOfNotNull(
+        pagesApkUrl(version),
+        "https://gh-proxy.com/https://github.com/$repo/releases/download/v$version/app-release.apk",
+        "https://github.com/$repo/releases/download/v$version/app-release.apk"
+    )
 
     /** Release 更新说明（弹窗展示用）：按仓库拉，入选候选才调（best-effort，失败为 null）。 */
     fun fetchNotes(repo: String = REPO): String? = runCatching {
@@ -53,7 +85,7 @@ object UpdateChecker {
             conn.disconnect()
         }
         val tag = tagFromLocation(loc) ?: return@runCatching null
-        Latest(tag.trimStart('v', 'V'), loc!!, repo)
+        Latest(tag.trimStart('v', 'V'), repo)
     }.getOrNull()
 
     /** 从 Location 提取 tag：…/releases/download/<tag>/xxx → <tag>；不含该路径返回 null。 */
@@ -64,18 +96,17 @@ object UpdateChecker {
         return loc.substring(i + marker.length).substringBefore('/').ifBlank { null }
     }
 
-    /** 源 2：GitHub API——tag_name + assets 里的 .apk 直链 + body 更新说明。 */
+    /** 源 2：GitHub API——tag_name + body 更新说明（资产存在性做校验，下载地址由约定构造）。 */
     private fun fromApi(repo: String): Latest? {
         val body = HolidayFetcher.fetch(apiUrl(repo)) ?: return null
         return runCatching {
             val o = JSONObject(body)
             val ver = o.optString("tag_name").trim().trimStart('v', 'V')
             val arr = o.optJSONArray("assets") ?: return null
-            val apk = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-                .firstOrNull { it.optString("name").endsWith(".apk") }
-                ?.optString("browser_download_url")
+            val hasApk = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                .any { it.optString("name").endsWith(".apk") }
             val notes = o.optString("body").takeIf { it.isNotBlank() }
-            if (ver.isEmpty() || apk.isNullOrEmpty()) null else Latest(ver, apk, repo, notes)
+            if (ver.isEmpty() || !hasApk) null else Latest(ver, repo, notes)
         }.getOrNull()
     }
 
@@ -116,20 +147,40 @@ object UpdateChecker {
         return listOfNotNull(t, o).sortedWith { x, y -> compareVersions(y.version, x.version) }
     }
 
-    fun download(url: String, dest: File): Boolean {
+    fun download(
+        url: String,
+        dest: File,
+        connectTimeoutMs: Int = 10_000,
+        readTimeoutMs: Int = 30_000,
+        /** 下载进度回调（已写字节, 总字节；服务器未给 Content-Length 时 total = -1）。 */
+        onProgress: ((Long, Long) -> Unit)? = null
+    ): Boolean {
         var conn: HttpURLConnection? = null
         return try {
             conn = URL(url).openConnection() as HttpURLConnection
-            conn.connectTimeout = 10_000
-            conn.readTimeout = 30_000
+            conn.connectTimeout = connectTimeoutMs
+            conn.readTimeout = readTimeoutMs
             val code = conn.responseCode
             if (code != 200) {
                 AppLog.w("dndtimetable", "download HTTP $code host=${hostOf(url)}")
                 return false
             }
             dest.parentFile?.mkdirs()
+            val total = conn.contentLengthLong
             conn.inputStream.use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
+                dest.outputStream().use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    var read = 0L
+                    var n = input.read(buf)
+                    while (n >= 0) {
+                        if (n > 0) {
+                            output.write(buf, 0, n)
+                            read += n
+                            onProgress?.invoke(read, total)
+                        }
+                        n = input.read(buf)
+                    }
+                }
             }
             true
         } catch (e: Exception) {
@@ -141,6 +192,32 @@ object UpdateChecker {
             conn?.disconnect()
         }
     }
+
+    /** 清单给了 size/sha256 时校验（防半包/镜像给错包）；两项都缺省视为通过（GitHub 源没有这些字段）。 */
+    fun verify(file: File, size: Long?, sha256: String?): Boolean {
+        if (!file.isFile) return false
+        if (size != null && file.length() != size) {
+            AppLog.w("dndtimetable", "校验失败：大小 ${file.length()} != $size")
+            return false
+        }
+        if (sha256 == null) return true
+        val actual = sha256Of(file)
+        if (actual != sha256) AppLog.w("dndtimetable", "校验失败：sha256 ${actual ?: "?"} != $sha256")
+        return actual == sha256
+    }
+
+    private fun sha256Of(file: File): String? = runCatching {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            var n = input.read(buf)
+            while (n > 0) {
+                md.update(buf, 0, n)
+                n = input.read(buf)
+            }
+        }
+        md.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }.getOrNull()
 
     private fun hostOf(url: String) = runCatching { URL(url).host }.getOrDefault("?")
 }

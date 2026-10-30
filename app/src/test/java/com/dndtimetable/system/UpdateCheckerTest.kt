@@ -32,7 +32,7 @@ class UpdateCheckerTest {
 
     @Test
     fun pickOptionsCases() {
-        fun latest(v: String, repo: String = UpdateChecker.REPO) = UpdateChecker.Latest(v, "url", repo)
+        fun latest(v: String, repo: String = UpdateChecker.REPO) = UpdateChecker.Latest(v, repo)
         val official = latest("1.1")
         val test12 = latest("1.2-test", UpdateChecker.TEST_REPO)
         // 1）当前 1.0，正式 1.1 + 测试 1.2-test → 两个都给，降序（用户二选一）

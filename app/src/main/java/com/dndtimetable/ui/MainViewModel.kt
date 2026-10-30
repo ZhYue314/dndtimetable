@@ -123,12 +123,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 更新弹窗的一个候选（0~2 个：正式/测试各一，按版本降序）。 */
     data class UpdateOption(
         val version: String,
-        val apkUrl: String,
-        /** Release 更新说明（弹窗展示；拉取失败为 null）。 */
+        /** 更新说明（弹窗展示；拉取失败为 null）。 */
         val notes: String? = null,
-        /** 来源仓库（补拉说明、日志用）。 */
+        /** 来源仓库（构造下载地址、补拉说明、日志用）。 */
         val repo: String = UpdateChecker.REPO,
-        val isTest: Boolean = false
+        val isTest: Boolean = false,
+        /** 清单给的 APK 大小/哈希（下载后校验，GitHub 源没有则为 null）。 */
+        val size: Long? = null,
+        val sha256: String? = null
     )
 
     /** 应用更新检查状态（启动延时静默查；有新版本弹更新窗，关于页「检查更新」行展示并触发下载安装）。 */
@@ -138,7 +140,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val current: String? = null,
         val options: List<UpdateOption> = emptyList(),
         /** 检查序号：每次 checkUpdate 递增。弹窗按它重置"本次已关闭"——手动点检查更新能重新弹。 */
-        val checkSeq: Int = 0
+        val checkSeq: Int = 0,
+        /** 下载进度 0f..1f（仅 DOWNLOADING 阶段有意义；服务器没给总大小时为 null → 显示不确定进度条）。 */
+        val progress: Float? = null
     )
 
     private val _updateState = MutableStateFlow(UpdateState())
@@ -198,15 +202,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .getOrNull() ?: "?"
             // 必须直读 DataStore：betaOptIn 是 stateIn 占位初值 false，没人订阅过时 .value 不可信
             val beta = runCatching { AppGraph.settings.betaOptIn.first() }.getOrDefault(false)
-            // 两仓库并行查（各自内部仍是双源按序），弹窗不串行等两次网络
+            // 两通道并行查：清单（Pages）优先、失败回落 GitHub 双源；弹窗不串行等两次网络
             val (official, test) = coroutineScope {
-                val o = async(Dispatchers.IO) { UpdateChecker.fetchLatest() }
-                val t = if (beta) async(Dispatchers.IO) { UpdateChecker.fetchLatest(UpdateChecker.TEST_REPO) } else null
+                val o = async(Dispatchers.IO) {
+                    UpdateChecker.fetchManifest() ?: UpdateChecker.fetchLatest()
+                }
+                val t = if (beta) async(Dispatchers.IO) {
+                    UpdateChecker.fetchManifest(test = true) ?: UpdateChecker.fetchLatest(UpdateChecker.TEST_REPO)
+                } else null
                 o.await() to t?.await()
             }
             val picked = UpdateChecker.pickOptions(official, test, current)
             // 立即落 READY（源 2 自带说明、源 1 无说明也先弹）：弹窗不等更新说明
-            var opts = picked.map { UpdateOption(it.version, it.apkUrl, it.notes, it.repo, it.isTest) }
+            var opts = picked.map {
+                UpdateOption(it.version, it.notes, it.repo, it.isTest, it.size, it.sha256)
+            }
             _updateState.value = when {
                 official == null && test == null -> UpdateState(UpdatePhase.FAILED, current, checkSeq = seq)
                 opts.isEmpty() -> UpdateState(UpdatePhase.LATEST, current, checkSeq = seq)
@@ -240,24 +250,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadUpdate(opt: UpdateOption, onDone: (File?) -> Unit) {
         val st = _updateState.value
         if (st.phase != UpdatePhase.READY || st.options.isEmpty()) { onDone(null); return }
-        _updateState.value = st.copy(phase = UpdatePhase.DOWNLOADING)
+        _updateState.value = st.copy(phase = UpdatePhase.DOWNLOADING, progress = 0f)
         AppLog.a("下载更新 ${opt.version}")
         viewModelScope.launch {
             val file = withContext(Dispatchers.IO) {
                 val dest = File(File(getApplication<Application>().cacheDir, "share").apply { mkdirs() },
                     "免打扰课表-${opt.version}.apk")
-                // 下载候选逐个试、成即止：① 检查拿到的直链（github 二跳到资产 CDN，国内直连常 10s 超时）
-                // ② 公共镜像前缀（gh-proxy，实测 1.3s 拉到完整 APK）
-                val candidates = listOf(
-                    opt.apkUrl,
-                    "https://gh-proxy.com/https://github.com/${opt.repo}/releases/download/v${opt.version}/app-release.apk"
-                )
-                var done = false
+                // 下载候选链（固定顺序）：① Pages ② gh-proxy 镜像 ③ GitHub Release 直链。
+                // 每个候选最多 5s 连接 + 20s 空闲，失败/校验不符就换下一个。
+                val candidates = UpdateChecker.downloadCandidates(opt.repo, opt.version)
+                var file: File? = null
                 for (u in candidates) {
                     AppLog.a("下载尝试 ${u.substringAfter("://").substringBefore("/")}")
-                    if (UpdateChecker.download(u, dest)) { done = true; break }
+                    // 进度只在 DOWNLOADING 阶段回写；每 2% 更新一次，避免 StateFlow 高频抖动
+                    var lastPct = -2
+                    val onProgress: (Long, Long) -> Unit = { read, total ->
+                        if (total > 0 && _updateState.value.phase == UpdatePhase.DOWNLOADING) {
+                            val pct = ((read * 100) / total).toInt()
+                            if (pct >= lastPct + 2) {
+                                lastPct = pct
+                                _updateState.value = _updateState.value.copy(
+                                    progress = (read.toFloat() / total).coerceIn(0f, 1f)
+                                )
+                            }
+                        }
+                    }
+                    if (!UpdateChecker.download(
+                            u,
+                            dest,
+                            connectTimeoutMs = 5_000,
+                            readTimeoutMs = 20_000,
+                            onProgress = onProgress
+                        )
+                    ) continue
+                    if (!UpdateChecker.verify(dest, opt.size, opt.sha256)) { dest.delete(); continue }
+                    file = dest
+                    break
                 }
-                if (done) dest else null
+                file
             }
             _updateState.value = if (file != null) st else UpdateState(UpdatePhase.FAILED, st.current)
             AppLog.a("下载更新结果 ${if (file != null) "成功" else "失败"} ${opt.version}")

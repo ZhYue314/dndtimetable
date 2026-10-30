@@ -153,6 +153,34 @@ object HomeworkList {
     }
 
     /**
+     * M96：过滤「确定是旧学期」的作业——行内发布/截止日期**全部**早于「开学日 − 7 天」、
+     * 且课程不在当前课表里的条目直接不显示。
+     * 学习通课程列表里包含历史课程（M95 起课程全抓），会带出旧学期作业；用户要求作业页不要出现。
+     * 任何日期落在本学期附近、或没有日期、或课程名能在课表里匹配到的条目都保留，避免误杀
+     * 「课名与课表对不上」的本学期课（如课表「数字电路逻辑设计」/ 学习通「数字电路技术基础2021」——
+     * 它的作业通常有本学期日期，所以会被保留）。
+     */
+    fun filterCurrentSemester(
+        items: List<HomeworkItem>,
+        semesterStartEpochDay: Long?,
+        currentCourses: Collection<String> = emptyList(),
+        nowMs: Long = System.currentTimeMillis()
+    ): List<HomeworkItem> {
+        if (semesterStartEpochDay == null) return items
+        val names = currentCourses.mapNotNull { normalizeCourse(it).takeIf(String::isNotBlank) }
+        if (names.isEmpty()) return items          // 课表课程名不可用：不做过滤，避免误杀
+        val cutoff = semesterStartEpochDay - 7
+        return items.filter { item ->
+            val rem = remainingMinutes(item.leftTime, nowMs)
+            if (rem != null && rem >= 0) return@filter true          // 还在提交期内 = 新作业
+            val dates = (datesIn(item.rowText) + datesIn(item.leftTime)).distinct()
+            if (dates.isEmpty()) return@filter true                  // 无法判断 → 保留
+            if (dates.any { it >= cutoff }) return@filter true       // 本学期日期 → 保留
+            matchesCourse(item.course, names)                        // 日期全旧：课表里的课保留，其它过滤
+        }
+    }
+
+    /**
      * 本学期课程判定：
      * 有剩余时间（未过期）→ 新布置作业，直接算本学期；
      * 否则再看行内日期（全部早于开学日−7 天 = 上学期遗留）；无日期才用课表课程名比较。
@@ -234,6 +262,8 @@ object HomeworkList {
     /**
      * 课程是否属于当前课表：归一后**全等**才直接算匹配；前缀匹配只用于「页面截断」场景，
      * 且要求短名 ≥5 字、长度差 ≤2（避免「大学物理实验」被「大学物理」误匹配）。
+     * 注意：不按「公共前缀」放宽——「大学物理实验」/「大学物理(下)」这类前缀相同但不是同一门课，
+     * 放宽会把旧课程误判成本学期（M96 试过，单测拦下）。
      */
     private fun matchesCourse(course: String, normalized: List<String>): Boolean {
         val c = normalizeCourse(course)

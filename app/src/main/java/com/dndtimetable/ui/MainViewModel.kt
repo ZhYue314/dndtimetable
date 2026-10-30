@@ -179,6 +179,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         checkUpdate()   // 切换通道立即重查：弹窗/关于页马上反映新候选
     }
 
+    /** 作业页渲染层（M94 实验 → M95 默认硬件）：本机实测硬件层可用、滚动更顺；白屏时在开发者选项关掉。 */
+    val hwAccelWeb: StateFlow<Boolean> = AppGraph.settings.hwAccelWeb
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    fun setHwAccelWeb(b: Boolean) = viewModelScope.launch {
+        AppLog.a("作业页硬件加速 $b")
+        AppGraph.settings.setHwAccelWeb(b)
+    }
+
     fun checkUpdate() {
         if (_updateState.value.phase == UpdatePhase.CHECKING) return
         val seq = _updateState.value.checkSeq + 1

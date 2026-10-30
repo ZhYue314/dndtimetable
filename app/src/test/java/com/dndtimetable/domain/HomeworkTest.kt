@@ -256,4 +256,32 @@ class HomeworkTest {
         assertNull(HomeworkList.decode(""))
         assertNull(HomeworkList.decode("not json"))
     }
+
+    // ---------- M96：旧学期作业过滤 ----------
+
+    @Test
+    fun `filterCurrentSemester 过滤旧日期且不在课表的作业`() {
+        val start = java.time.LocalDate.of(2026, 9, 7).toEpochDay()
+        val old = item(course = "上学期高数", leftTime = "", raw = "").copy(
+            rowText = "2025-12-20 发布 · 2026-01-10 23:59 截止"
+        )
+        val currentDated = item(course = "数字电路技术基础2021", leftTime = "", raw = "").copy(
+            rowText = "2026-10-28 发布 · 2026-11-10 23:59 截止"
+        )
+        val noDate = item(course = "某门课", leftTime = "", raw = "").copy(rowText = "")
+        val kept = HomeworkList.filterCurrentSemester(
+            listOf(old, currentDated, noDate), start, listOf("高等数学")
+        )
+        assertEquals(listOf("数字电路技术基础2021", "某门课"), kept.map { it.course })
+    }
+
+    @Test
+    fun `filterCurrentSemester 课表内的课就算日期旧也保留`() {
+        val start = java.time.LocalDate.of(2026, 9, 7).toEpochDay()
+        val inTable = item(course = "高等数学", leftTime = "已过期", raw = "").copy(
+            rowText = "2025-11-01 发布"
+        )
+        val kept = HomeworkList.filterCurrentSemester(listOf(inTable), start, listOf("高等数学"))
+        assertEquals(1, kept.size)
+    }
 }

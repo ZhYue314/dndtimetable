@@ -68,6 +68,7 @@ fun DevModeCard(vm: MainViewModel) {
     val beta by vm.betaOptIn.collectAsState()
     val offsetMin by vm.devOffsetMin.collectAsState()
     val forceZero by vm.forceZeroVolume.collectAsState()
+    val hwAccel by vm.hwAccelWeb.collectAsState()
     val context = LocalContext.current
     val fmt = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm:ss") }
     var tick by remember { mutableStateOf(0) }
@@ -196,6 +197,27 @@ fun DevModeCard(vm: MainViewModel) {
                         Switch(
                             checked = forceZero,
                             onCheckedChange = { vm.setForceZeroVolume(it); t(if (it) "已启用兼容模式" else "已关闭兼容模式") }
+                        )
+                    }
+                }
+
+                // 作业页渲染（M95：默认硬件）：软件层能跑但帧率低（复杂页面 ~24fps）；硬件层滚动明显更顺，
+                // 用户实测本机可用（旧版曾整窗白屏）。白屏时就关掉这里回退软件层。
+                DevSection("作业页渲染") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("作业页用硬件加速", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "默认开启，滚动更顺；如果作业页整片白屏，关掉这个开关（或退出作业页再进）即回退软件渲染。",
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = hwAccel,
+                            onCheckedChange = {
+                                vm.setHwAccelWeb(it)
+                                t(if (it) "作业页改用硬件渲染" else "作业页回退软件渲染")
+                            }
                         )
                     }
                 }

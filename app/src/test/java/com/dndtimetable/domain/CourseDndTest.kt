@@ -173,6 +173,44 @@ class CourseDndTest {
         assertFalse(ScheduleEngine.dndSuppressed(listOf(all, back), c.id, monday.toEpochDay(), 1))
     }
 
+    @Test
+    fun `学期关闭的课可以用单日恢复规则单独打开`() {
+        val c = course(policy = DndPolicy.OFF)
+        // 只给本周一第 1~2 节写「恢复」规则（enabled=false）——这就是「今日」开关打开后的数据
+        val back = CourseDndRule(
+            courseId = c.id, dateStart = monday.toEpochDay(), dateEnd = monday.toEpochDay(),
+            periodStart = 1, periodEnd = 2, enabled = false
+        )
+        assertFalse(ScheduleEngine.dndActive(c, emptyList(), monday.toEpochDay(), 1))
+        assertTrue(ScheduleEngine.dndActive(c, listOf(back), monday.toEpochDay(), 1))
+        assertEquals(
+            listOf(1, 2),
+            ScheduleEngine.effectivePeriods(c, weeks, listOf(back), monday.toEpochDay()).map { it.first }
+        )
+        // 静音窗口真的排出来了（8:30 第 1 节课内），其它天仍保持关闭
+        assertTrue(ScheduleEngine.compute(semester, listOf(c), emptyList(), weeks, zone, at(8, 30), 0, 0, listOf(back)).silentNow)
+        assertFalse(ScheduleEngine.dndActive(c, listOf(back), monday.plusDays(1).toEpochDay(), 1))
+    }
+
+    @Test
+    fun `整周抑制与单日恢复按具体程度生效`() {
+        val c = course(policy = DndPolicy.INHERIT)
+        val wk1 = ScheduleEngine.weekRange(semester, 1)!!
+        val weekOff = CourseDndRule(courseId = c.id, dateStart = wk1.start, dateEnd = wk1.endInclusive, enabled = true)
+        val dayOn = CourseDndRule(
+            courseId = c.id, dateStart = monday.toEpochDay(), dateEnd = monday.toEpochDay(),
+            periodStart = 1, periodEnd = 2, enabled = false
+        )
+        // 本周整周不静音，但周一这天单独恢复：周一静音、周二不静音
+        assertTrue(ScheduleEngine.dndActive(c, listOf(weekOff, dayOn), monday.toEpochDay(), 1))
+        assertFalse(ScheduleEngine.dndActive(c, listOf(weekOff, dayOn), monday.plusDays(1).toEpochDay(), 1))
+        // 单日抑制又能盖回整周恢复（具体程度优先，与数组顺序无关）
+        val dayOff = dayOn.copy(enabled = true)
+        val weekOn = weekOff.copy(enabled = false)
+        assertFalse(ScheduleEngine.dndActive(c, listOf(dayOff, weekOn), monday.toEpochDay(), 1))
+        assertTrue(ScheduleEngine.dndActive(c, listOf(dayOff, weekOn), monday.plusDays(1).toEpochDay(), 1))
+    }
+
     // ---------- 调休补课：补哪一天的课（需求 6） ----------
 
     @Test

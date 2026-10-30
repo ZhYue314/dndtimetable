@@ -19,9 +19,14 @@ object AppGraph {
     lateinit var settings: SettingsStore
         private set
 
+    /** Application Context（M95：作业页把课程参数缓存落盘时要用，避免层层传 Context）。 */
+    lateinit var appContext: Context
+        private set
+
     fun init(context: Context) {
         if (!::db.isInitialized) {
             val app = context.applicationContext
+            appContext = app
             db = Room.databaseBuilder(app, AppDatabase::class.java, "dndtimetable.db")
                 .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()

@@ -252,6 +252,7 @@ const val EXTRACT_GRID_JS = """(function(){
 fun WebImportScreen(vm: MainViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val savedUrl by vm.jiaowuUrl.collectAsState()
+    val hwAccel by vm.hwAccelWeb.collectAsState()   // M96：与作业页同一套渲染层开关，默认硬件加速
     var url by remember { mutableStateOf(savedUrl) }
     var webRef by remember { mutableStateOf<android.webkit.WebView?>(null) }
     var msg by remember { mutableStateOf<String?>(null) }
@@ -263,6 +264,13 @@ fun WebImportScreen(vm: MainViewModel, onBack: () -> Unit) {
 
     LaunchedEffect(Unit) { vm.nextDefaultScheduleName { importName = it } }
     LaunchedEffect(savedUrl) { if (url.isBlank() && savedUrl.isNotBlank()) url = savedUrl }
+    // 渲染层切换（M96）：开发者选项里改了「作业页渲染」后，本页 WebView 也立即跟随
+    LaunchedEffect(hwAccel, webRef) {
+        webRef?.setLayerType(
+            if (hwAccel) android.view.View.LAYER_TYPE_HARDWARE else android.view.View.LAYER_TYPE_SOFTWARE,
+            null
+        )
+    }
 
     fun extract() {
         val wv = webRef
@@ -290,9 +298,13 @@ fun WebImportScreen(vm: MainViewModel, onBack: () -> Unit) {
         AndroidView(
             factory = { ctx ->
                 android.webkit.WebView(ctx).apply {
-                    // HyperOS 4/Android 17 + WebView 151：硬件层会让整个应用窗口变白（连 Compose 文字一起消失），
-                    // 软件层渲染可正常显示；教务登录页简单，性能足够。见项目书 04-progress §3.3-C
-                    setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
+                    // M96：用户实测本机硬件层可用 → 默认也走硬件加速（与作业页共用「作业页渲染」开关）；
+                    // 极少数 ROM 硬件层会整窗白屏，那时在开发者选项关掉即回退软件层。
+                    setLayerType(
+                        if (hwAccel) android.view.View.LAYER_TYPE_HARDWARE
+                        else android.view.View.LAYER_TYPE_SOFTWARE,
+                        null
+                    )
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.useWideViewPort = true

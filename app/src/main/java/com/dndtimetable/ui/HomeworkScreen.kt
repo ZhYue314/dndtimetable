@@ -6,6 +6,7 @@ import com.dndtimetable.system.AppLog
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
@@ -25,7 +26,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -91,6 +97,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import com.dndtimetable.data.HomeworkCache
+import com.dndtimetable.di.AppGraph
 import com.dndtimetable.domain.HomeworkBucket
 import com.dndtimetable.domain.HomeworkGroup
 import com.dndtimetable.domain.HomeworkItem
@@ -649,7 +656,9 @@ private class PcHomeworkResult(
     val loginNeeded: Boolean = false,
     val antispider: Boolean = false,
     val antispiderUrl: String = "",
-    val error: String? = null
+    val error: String? = null,
+    /** 抓取中途触发反爬：items 只是部分课程的结果（M95：刷新时按「合并」处理，不把已有条目丢掉）。 */
+    val partial: Boolean = false
 )
 
 /** 单门课的 enc 参数缓存（避免每次都打开课程页，减少请求触发反爬）。 */
@@ -671,11 +680,63 @@ private class PcCourseWorks(
 
 private val pcEncCache = java.util.concurrent.ConcurrentHashMap<String, PcEncCacheEntry>()
 private val pcWorksCache = java.util.concurrent.ConcurrentHashMap<String, PcWorksCacheEntry>()
-private const val PC_ENC_TTL_MS = 10 * 60_000L
-private const val PC_WORKS_TTL_MS = 3 * 60_000L
+private const val PC_ENC_TTL_MS = 6 * 3600_000L     // 课程 enc/workEnc：6 小时内复用（M95 全课程抓取后减少请求）
+private const val PC_WORKS_TTL_MS = 30 * 60_000L    // 作业列表：30 分钟内复用；抓取失败（反爬/网络）的课不入缓存，下次刷新会重试
+                                                    // （提交后会主动清缓存，保证状态立刻刷新）
 private const val PC_COURSE_LIST_POST_URL = "https://mooc1-1.chaoxing.com/visit/courselistdata"
 
 private fun pcCourseKey(course: PcCourse): String = course.courseId + "|" + course.classId
+
+// ---------------- 课程参数（cpi/enc/workEnc）缓存落盘（M95） ----------------
+// 以前这些参数只缓存在内存里，App 每次重启都要把每门课的课程页重新请求一遍（每门 2~3 个请求），
+// 课程一多就很容易触发学习通反爬。落盘后重启也能复用，只发「作业列表」1 个请求/课程。
+
+private var pcEncCacheLoaded = false
+
+private fun pcEncPrefs(): android.content.SharedPreferences? = runCatching {
+    AppGraph.appContext.getSharedPreferences("pc_enc_cache", android.content.Context.MODE_PRIVATE)
+}.getOrNull()
+
+private fun ensurePcEncCacheLoaded() {
+    if (pcEncCacheLoaded) return
+    pcEncCacheLoaded = true
+    runCatching {
+        val raw = pcEncPrefs()?.getString("data", null) ?: return
+        val o = JSONObject(raw)
+        val now = System.currentTimeMillis()
+        o.keys().forEach { k ->
+            val a = o.optJSONArray(k) ?: return@forEach
+            val at = a.optLong(4)
+            if (now - at <= PC_ENC_TTL_MS && a.optString(2).isNotBlank()) {
+                pcEncCache[k] = PcEncCacheEntry(a.optString(0), a.optString(1), a.optString(2), a.optString(3), at)
+            }
+        }
+        if (pcEncCache.isNotEmpty()) AppLog.a("作业PC 课程参数缓存恢复 ${pcEncCache.size} 门")
+    }
+}
+
+private fun persistPcEncCache() {
+    runCatching {
+        val sp = pcEncPrefs() ?: return
+        val now = System.currentTimeMillis()
+        val o = JSONObject()
+        pcEncCache.entries.forEach { (k, v) ->
+            if (now - v.at > PC_ENC_TTL_MS) return@forEach
+            o.put(k, org.json.JSONArray().put(v.cpi).put(v.courseEnc).put(v.workEnc).put(v.shellUrl).put(v.at))
+        }
+        sp.edit().putString("data", o.toString()).apply()
+    }
+}
+
+/** 从课程页 HTML 里取 workEnc（隐藏域或内联字符串两种写法）。 */
+private fun extractWorkEnc(body: String): String? {
+    if (body.isBlank()) return null
+    return PcHomeworkParser.parseHiddenInputs(body)["workEnc"]?.takeIf { it.isNotBlank() }
+        ?: Regex("""(?:id|name)="workEnc"[^>]*value="([^"]+)"""", RegexOption.IGNORE_CASE)
+            .find(body)?.groupValues?.get(1)
+        ?: Regex("""value="([^"]+)"[^>]*(?:id|name)="workEnc"""", RegexOption.IGNORE_CASE)
+            .find(body)?.groupValues?.get(1)
+}
 
 private fun isAntiSpider(code: Int, finalUrl: String, body: String): Boolean =
     code == 202 || finalUrl.contains("antispiderShowVerify") ||
@@ -756,6 +817,7 @@ private suspend fun pcHttpPost(
 
 /** 拉取电脑版全部作业：课程列表 → 每门课的课程主页（cpi/workEnc）→ 作业列表片段。 */
 private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult = withContext(Dispatchers.IO) {
+    ensurePcEncCacheLoaded()   // M95：先从磁盘恢复课程参数缓存，减少每门课的页面请求
     var courses: List<PcCourse> = emptyList()
     var loginSeen = false
     var antiSeen: PcHttpResult? = null
@@ -840,49 +902,80 @@ private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult
             (t.length >= 4 && n.length >= 4 && (t.contains(n) || n.contains(t)))
         }
     }
-    val picked = ArrayList<PcCourse>()
-    for (c in courses) if (matched(c.name)) picked += c
-    if (normalized.isEmpty() || picked.size < 6) {
-        for (c in courses) {
-            if (picked.size >= 6) break
-            if (picked.none { it.courseId == c.courseId && it.classId == c.classId }) picked += c
-        }
-    }
-    AppLog.a("作业PC 课程：全部 ${courses.size} 门，抓取 ${picked.size} 门")
+    // M95：不再按课名过滤。学习通网页端「我的作业」本身就只列本学期课程；课程列表里的其它课程
+    // 可能是「课表名和学习通课名对不上」的本学期课（如课表「数字电路逻辑设计」/ 学习通
+    // 「数字电路技术基础2021」），旧逻辑只抓「匹配到的课」，这类课的作业就会时有时无。
+    // 现在：课表匹配到的课排前面、并发抓（快）；其余课程紧接着串行抓（慢一点，尽量别触发反爬）。
+    // 全部抓完才返回；中途触发反爬就返回已抓到的部分（partial=true，刷新时与旧列表合并，不会消失）。
+    val matchedCourses = courses.filter { matched(it.name) }
+    val matchedKeys = matchedCourses.map { pcCourseKey(it) }.toSet()
+    val others = courses.filter { pcCourseKey(it) !in matchedKeys }
+    AppLog.a("作业PC 课程：全部 ${courses.size} 门（课表匹配 ${matchedCourses.size} 门，其余 ${others.size} 门）")
     val out = ArrayList<HomeworkItem>()
     var seq = 0
-    // 并发降到 2，并在批次间稍作停顿，降低触发反爬的概率
-    for (chunk in picked.chunked(2)) {
+    var partial = false
+    var antiUrl = ""
+    fun addWorks(course: PcCourse, works: List<PcWork>) {
+        for (w in works) {
+            out += HomeworkItem(
+                course = course.name,
+                title = w.title,
+                status = w.status,
+                leftTime = w.leftTime,
+                raw = w.raw,
+                seq = seq++,
+                rowText = w.rowText
+            )
+        }
+    }
+    // 阶段 1：课表匹配到的课，并发 2（首屏内容尽快出）
+    matchedLoop@ for (chunk in matchedCourses.chunked(2)) {
         val part = coroutineScope {
             chunk.map { c -> async(Dispatchers.IO) { c to fetchCourseWorks(c) } }.awaitAll()
         }
+        var hitAnti = false
         for ((course, result) in part) {
             if (result.antispider) {
-                AppLog.w("dndtimetable", "作业PC 触发人机验证 final=${urlBrief(result.antispiderUrl)}")
-                return@withContext PcHomeworkResult(
-                    antispider = true,
-                    antispiderUrl = result.antispiderUrl.ifBlank {
-                        "https://mooc1.chaoxing.com/antispiderShowVerify.ac"
-                    }
-                )
+                hitAnti = true
+                antiUrl = result.antispiderUrl
+                continue
             }
-            for (w in result.works) {
-                out += HomeworkItem(
-                    course = course.name,
-                    title = w.title,
-                    status = w.status,
-                    leftTime = w.leftTime,
-                    raw = w.raw,
-                    seq = seq++,
-                    rowText = w.rowText
-                )
-            }
+            addWorks(course, result.works)
+        }
+        if (hitAnti) {
+            partial = true
+            break@matchedLoop
         }
         delay(150)
     }
+    // 阶段 2：其余课程串行抓，间隔拉长（M95 真机实测：一段短时间打太多请求就会 202 反爬）；
+    // 阶段 1 被反爬打断时不再继续，等下次刷新重试（已抓到的课程结果会缓存，下次只重试没抓到的）。
+    if (!partial) {
+        for (course in others) {
+            val result = fetchCourseWorks(course)
+            if (result.antispider) {
+                partial = true
+                antiUrl = result.antispiderUrl
+                break
+            }
+            addWorks(course, result.works)
+            delay(1200)
+        }
+    }
     val items = out.distinctBy { it.key }
-    AppLog.a("作业PC 列表：课程 ${picked.size} 门，作业 ${items.size} 项")
-    PcHomeworkResult(items = items)
+    if (partial) AppLog.w("dndtimetable", "作业PC 抓取中途触发人机验证：先返回已抓到 ${items.size} 项")
+    AppLog.a(
+        "作业PC 列表：课程 ${matchedCourses.size + others.size} 门，作业 ${items.size} 项" +
+            if (partial) "（部分）" else ""
+    )
+    if (items.isEmpty() && partial) {
+        // 一门都没抓到还遇到反爬：才走「安全验证」流程
+        return@withContext PcHomeworkResult(
+            antispider = true,
+            antispiderUrl = antiUrl.ifBlank { "https://mooc1.chaoxing.com/antispiderShowVerify.ac" }
+        )
+    }
+    PcHomeworkResult(items = items, partial = partial)
 }
 
 /**
@@ -914,33 +1007,34 @@ private suspend fun fetchCourseWorks(course: PcCourse): PcCourseWorks {
             shellBody = entry.body
         }
         if (cpi.isBlank() || courseEnc.isBlank()) return PcCourseWorks(emptyList())
-        val shell = pcHttpGet(
-            "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=" + course.courseId +
-                "&clazzid=" + course.classId + "&cpi=" + cpi + "&enc=" + courseEnc +
-                "&t=" + System.currentTimeMillis() + "&pageHeader=6&v=0&hideHead=0",
-            referer = shellUrl.ifBlank { PC_COURSE_LIST_POST_URL }
-        )
-        if (shell != null) {
-            if (shell.antispider) return PcCourseWorks(emptyList(), true, shell.finalUrl)
-            shellBody += "\n" + shell.body
-            if (shellUrl.isBlank()) shellUrl = shell.finalUrl
+        // M95：入口页里通常已经带了 workEnc（隐藏域），这时就不再请求课程主页，少一个请求/课程
+        var workEnc = extractWorkEnc(shellBody)
+        if (workEnc.isNullOrBlank()) {
+            val shell = pcHttpGet(
+                "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=" + course.courseId +
+                    "&clazzid=" + course.classId + "&cpi=" + cpi + "&enc=" + courseEnc +
+                    "&t=" + System.currentTimeMillis() + "&pageHeader=6&v=0&hideHead=0",
+                referer = shellUrl.ifBlank { PC_COURSE_LIST_POST_URL }
+            )
+            if (shell != null) {
+                if (shell.antispider) return PcCourseWorks(emptyList(), true, shell.finalUrl)
+                shellBody += "\n" + shell.body
+                if (shellUrl.isBlank()) shellUrl = shell.finalUrl
+                workEnc = extractWorkEnc(shellBody)
+            }
         }
         val hidden = PcHomeworkParser.parseHiddenInputs(shellBody)
         cpi = cpi.ifBlank { hidden["cpi"].orEmpty() }
         courseEnc = courseEnc.ifBlank { hidden["enc"].orEmpty() }
-        val workEnc = hidden["workEnc"]?.takeIf { it.isNotBlank() }
-            ?: Regex("""(?:id|name)="workEnc"[^>]*value="([^"]+)"""", RegexOption.IGNORE_CASE)
-                .find(shellBody)?.groupValues?.get(1)
-            ?: Regex("""value="([^"]+)"[^>]*(?:id|name)="workEnc"""", RegexOption.IGNORE_CASE)
-                .find(shellBody)?.groupValues?.get(1)
         AppLog.a(
             "作业PC 课程页 ${course.name.take(12)}: cpi=${if (cpi.isBlank()) "无" else "有"} " +
                 "enc=${if (courseEnc.isBlank()) "无" else "有"} " +
-                "workEnc=${if (workEnc.isNullOrBlank()) "无" else "有"} 隐藏域=${hidden.keys.take(10)}"
+                "workEnc=${if (workEnc.isNullOrBlank()) "无" else "有"}"
         )
         if (workEnc.isNullOrBlank()) return PcCourseWorks(emptyList())
         encEntry = PcEncCacheEntry(cpi, courseEnc, workEnc, shellUrl, now)
         pcEncCache[key] = encEntry
+        persistPcEncCache()   // 落盘，App 重启后不用再逐门请求课程页（M95）
     }
     // 作业列表：先按已验证可用的组合请求一次；失败再换一条备用路径（不再逐个试 8 种组合）
     val paths = listOf(
@@ -1086,7 +1180,8 @@ private class DndJsBridge(
     private val onLog: (String) -> Unit,
     private val onToast: (String) -> Unit,
     private val onExit: () -> Unit,
-    private val onHideKeyboard: () -> Unit
+    private val onHideKeyboard: () -> Unit,
+    private val onSubmitted: () -> Unit
 ) {
     private fun trusted(): Boolean = currentUrl().contains("chaoxing.com")
 
@@ -1115,6 +1210,74 @@ private class DndJsBridge(
         if (!trusted()) return
         onHideKeyboard()
     }
+
+    /** 作业刚提交完成（页面跳到 /work/prompt）：清掉列表短时缓存，返回列表时立刻是新状态（M93）。 */
+    @JavascriptInterface
+    fun markSubmitted() {
+        if (!trusted()) return
+        onSubmitted()
+    }
+}
+
+/** 从任意 Context 找到宿主 Activity（Compose 的 LocalContext 常是 ContextThemeWrapper）。 */
+private fun activityOf(ctx: android.content.Context): Activity? {
+    var c: android.content.Context? = ctx
+    while (c is ContextWrapper) {
+        if (c is Activity) return c
+        c = c.baseContext
+    }
+    return null
+}
+
+/**
+ * 详情页期间让系统把刷新率提到最高（M93）：作答页滚动/动画更跟手；退出详情恢复默认，不长期耗电。
+ * 用「屏幕支持的最高刷新率对应的显示模式」+ preferredRefreshRate 两个提示；系统或省电模式可以忽略。
+ */
+private fun requestDetailHighRefreshRate(ctx: android.content.Context, on: Boolean) {
+    val act = activityOf(ctx) ?: return
+    runCatching {
+        val lp = act.window.attributes
+        if (on) {
+            @Suppress("DEPRECATION")
+            val display = act.windowManager.defaultDisplay
+            val best = display?.supportedModes?.maxByOrNull { it.refreshRate }
+            if (best != null) {
+                lp.preferredDisplayModeId = best.modeId
+                lp.preferredRefreshRate = best.refreshRate
+            } else {
+                lp.preferredRefreshRate = 120f
+            }
+        } else {
+            lp.preferredDisplayModeId = 0      // 0 = 跟随系统
+            lp.preferredRefreshRate = 0f
+        }
+        act.window.attributes = lp
+    }
+}
+
+/** 作业列表/详情加载时的旋转刷新图标（M93）：不加载时完全不动画，避免常驻重绘。 */
+@Composable
+private fun SpinningRefreshIcon(spinning: Boolean, tint: Color) {
+    if (!spinning) {
+        Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = tint, modifier = Modifier.size(20.dp))
+        return
+    }
+    val spin = rememberInfiniteTransition(label = "refresh-spin")
+    val angle by spin.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "refresh-angle"
+    )
+    Icon(
+        Icons.Rounded.Refresh,
+        contentDescription = "刷新中",
+        tint = tint,
+        modifier = Modifier.size(20.dp).rotate(angle)
+    )
 }
 
 /**
@@ -1132,6 +1295,8 @@ fun HomeworkScreen(
     val context = LocalContext.current
     val imeBottomPx by ImeSettledState.bottomPx
     val darkTheme = androidx.compose.foundation.isSystemInDarkTheme()
+    // 作业页渲染层（M94 实验项）：默认软件层；开发者选项里可切硬件层
+    val hwAccelWeb by vm.hwAccelWeb.collectAsState()
     val scope = rememberCoroutineScope()
     val courses by vm.courses.collectAsState()
     val semester by vm.semester.collectAsState()
@@ -1142,6 +1307,8 @@ fun HomeworkScreen(
     var fetchedAt by remember { mutableStateOf(0L) }
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
+    // M95：全部课程都要抓（含课名对不上的），每轮刷新最多 27 门；课程级 enc 缓存久一点、
+    // 作业列表缓存 10 分钟内复用，避免频繁刷新把学习通反爬点着（提交后会主动清作业缓存）
     var loginNeeded by remember { mutableStateOf(false) }
     // 学习通反爬人机验证（antispiderShowVerify）：在页面里让用户完成验证后自动重试
     var verificationNeeded by remember { mutableStateOf(false) }
@@ -1289,17 +1456,36 @@ fun HomeworkScreen(
             refreshing = false
             when {
                 result.items != null -> {
-                    items = result.items
+                    // M95：抓取中途被反爬打断时只拿到一部分课程，和旧列表合并——否则刚出现的课
+                    // （如「课表名≠学习通课名」的课）会在刷新后消失。
+                    val base = result.items
+                    val merged = if (result.partial) {
+                        (base + items).distinctBy { it.key }.sortedWith(compareBy({ it.seq }))
+                    } else base
+                    // M96：过滤掉「日期全部早于开学日−7 天且不在课表里」的旧学期作业（历史课程带出来的）
+                    val shown = HomeworkList.filterCurrentSemester(merged, semesterStart, courseNames)
+                    items = shown
                     val now = DevClock.nowMs()
                     fetchedAt = now
                     loading = false
                     loginNeeded = false
                     loadFailed = false
-                    scope.launch(Dispatchers.IO) { HomeworkCache.save(context, result.items, now) }
-                    AppLog.a("作业 拉取成功 ${result.items.size} 条")
+                    scope.launch(Dispatchers.IO) { HomeworkCache.save(context, shown, now) }
+                    AppLog.a(
+                        "作业 拉取成功 ${shown.size} 条" +
+                            if (result.partial) "（部分，已与旧列表合并）" else "" +
+                                if (shown.size != merged.size) "（过滤旧学期 ${merged.size - shown.size} 条）" else ""
+                    )
                     if (manualRefresh) {
                         manualRefresh = false
-                        toast("已刷新 ${result.items.size} 项")
+                        val added = shown.size - base.size
+                        toast(
+                            when {
+                                result.partial -> "已刷新 ${shown.size} 项（部分课程被限流，稍后再刷新补齐）"
+                                added > 0 -> "已刷新 ${shown.size} 项（本次补 ${added} 项）"
+                                else -> "已刷新 ${shown.size} 项"
+                            }
+                        )
                     }
                 }
                 result.loginNeeded -> {
@@ -1591,7 +1777,20 @@ fun HomeworkScreen(
         requestExit()
     }
 
-    LaunchedEffect(detailMode) { onDetailOpenChange(detailMode) }
+    LaunchedEffect(detailMode) {
+        onDetailOpenChange(detailMode)
+        // 详情页期间请求高刷新率（作答页滚动更跟手），退出恢复默认（M93）
+        requestDetailHighRefreshRate(context, detailMode)
+    }
+
+    // 渲染层切换（M94 实验开关）：改了开发者选项后立刻生效；软件层也能把「白屏」救回来
+    LaunchedEffect(hwAccelWeb, webRef) {
+        val wv = webRef ?: return@LaunchedEffect
+        runCatching {
+            wv.setLayerType(if (hwAccelWeb) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_SOFTWARE, null)
+            AppLog.a("作业 WebView 渲染层=${if (hwAccelWeb) "硬件" else "软件"}")
+        }
+    }
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose { onDetailOpenChange(false) }
     }
@@ -1668,7 +1867,10 @@ fun HomeworkScreen(
     val nowMs = DevClock.nowMs()
     // 每分钟重算一次分组即可（避免每次重组都扫列表）
     val groups = remember(items, courseNames, semesterStart, nowMs / 60_000L) {
-        HomeworkList.groups(items, nowMs, courseNames, semesterStart)
+        HomeworkList.groups(
+            HomeworkList.filterCurrentSemester(items, semesterStart, courseNames),
+            nowMs, courseNames, semesterStart
+        )
     }
     LaunchedEffect(groups, loading) {
         if (!expandedReady && items.isNotEmpty()) {
@@ -1678,8 +1880,9 @@ fun HomeworkScreen(
     }
 
     fun buildWebView(ctx: android.content.Context): WebView = WebView(ctx).apply {
-        // HyperOS 4/Android 17 硬件层会让整个窗口变白：软件层渲染（与教务网页导入一致）
-        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+        // 默认硬件层（M95：用户实测本机可用、滚动更顺）；旧版 HyperOS 4 曾因硬件层整窗白屏，
+        // 现在保留开发者选项开关，白屏时可回退软件层。
+        setLayerType(if (hwAccelWeb) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_SOFTWARE, null)
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.userAgentString = PC_UA
@@ -1706,6 +1909,13 @@ fun HomeworkScreen(
                                 as? android.view.inputmethod.InputMethodManager
                             imm?.hideSoftInputFromWindow(self.windowToken, 0)
                         }
+                    }
+                },
+                onSubmitted = {
+                    mainHandler.post {
+                        // 提交后状态变化：清掉作业列表短时缓存，返回列表时立刻按新状态拉取（M93）
+                        pcWorksCache.clear()
+                        AppLog.a("作业 已提交，清理列表缓存")
                     }
                 }
             ),
@@ -1966,7 +2176,11 @@ fun HomeworkScreen(
                 modifier = Modifier.weight(1f)
             )
             IconButton({ refresh(notify = true) }, Modifier.size(40.dp)) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = MaterialTheme.colorScheme.primary)
+                // 首屏加载 / 刷新 / 后台补抓期间都转，点下去能立刻确认
+                SpinningRefreshIcon(
+                    spinning = loading || refreshing,
+                    tint = MaterialTheme.colorScheme.primary
+                )
             }
             Box {
                 IconButton({ menuOpen = true }, Modifier.size(40.dp)) {

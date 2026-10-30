@@ -388,12 +388,13 @@ fun CourseGridScreen(
                 }
             }
             // 本格那天整门都不自动免打扰的课：格子上标「不静音」（日期取显示列那一天，调休日按当天判定）
+            // M93：按「最终状态」判定——学期整体关闭的课，若某天/某周被单独打开过，就照常显示为要静音。
             val mutedIds = showCourses.filter { (c, col) ->
-                if (c.dndPolicy == DndPolicy.OFF) return@filter true
                 val day = dates?.getOrNull(col - 1) ?: today
                 // 周末默认不自动免打扰 → 同样标「不静音」，让显示与排程一致（补课/调休日不算周末）
                 if (!ScheduleEngine.dndAppliesOn(specials, day, weekendDnd)) return@filter true
-                (c.startPeriod..c.endPeriod).all { ScheduleEngine.dndSuppressed(dndRules, c.id, day.toEpochDay(), it) }
+                val ep = day.toEpochDay()
+                (c.startPeriod..c.endPeriod).none { ScheduleEngine.dndActive(c, dndRules, ep, it) }
             }.map { it.first.id }.toSet()
             WeekGridBody(
                 periods, showCourses, { colorOf(it) },
@@ -878,6 +879,9 @@ fun CourseDndDialog(
                             )
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        if (course.dndPolicy == DndPolicy.OFF) {
+                            Text("关闭期间，仍可在「星期」「今日」里单独打开某一周/某一天。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         Text("这门课单独用哪种方式（不改全局设置）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         MultiChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                             val cur = DndConfigCode.decode(course.dndCode) ?: DndConfig()
@@ -908,21 +912,32 @@ fun CourseDndDialog(
                             Text("尚未设置学期，无法按周切换。", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
                         } else {
                             Text("点方块切换该周：浅色=自动免打扰，描边=不静音（如这周不上课/在家上网课）。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (course.dndPolicy == DndPolicy.OFF) {
+                                Text("本学期已关闭自动免打扰；点某一周可以把那一周单独打开（课表角标会同步）。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             // 已过去的周不再显示（没必要关），从本周起列出；每行 5 个方块，本周的块显示「本周」
                             val from = curWeek.coerceIn(1, totalWeeks)
                             if (from > 1) Text("只显示第 $from 周起；更早的周已过去。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            fun weekOff(wk: Int): Boolean {
+                            // 该周最终是否自动免打扰（M93）：整周规则以最后一条为准；没有规则时看学期策略，
+                            // 这样「学期关闭 + 单独打开某周」时方块显示与实际排程一致。
+                            fun weekOn(wk: Int): Boolean {
                                 val r = ScheduleEngine.weekRange(semester, wk) ?: return false
-                                return rules.any {
-                                    it.courseId == course.id && it.enabled && it.periodStart == null &&
-                                        it.periodEnd == null && it.dateStart == r.start && it.dateEnd == r.endInclusive
+                                var st: Boolean? = null
+                                rules.forEach {
+                                    if (it.courseId == course.id && it.periodStart == null && it.periodEnd == null &&
+                                        it.dateStart <= r.endInclusive && it.dateEnd >= r.start
+                                    ) st = it.enabled
+                                }
+                                return when (st) {
+                                    true -> false
+                                    false -> true
+                                    else -> course.dndPolicy != DndPolicy.OFF
                                 }
                             }
                             (from..totalWeeks).toList().chunked(5).forEach { rowWks ->
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     rowWks.forEach { wk ->
-                                        val off = weekOff(wk)
-                                        val on = !off
+                                        val on = weekOn(wk)
                                         Box(
                                             Modifier
                                                 .weight(1f)
@@ -940,7 +955,8 @@ fun CourseDndDialog(
                                                 )
                                                 .clickable {
                                                     val range = ScheduleEngine.weekRange(semester, wk) ?: return@clickable
-                                                    vm.setCourseDndRange(course, range.start, range.endInclusive, null, null, !off)
+                                                    // 传「当前是否开启」：开着 → 写抑制规则关掉；关着（含学期关闭）→ 写恢复规则打开
+                                                    vm.setCourseDndRange(course, range.start, range.endInclusive, null, null, on)
                                                 },
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -966,11 +982,15 @@ fun CourseDndDialog(
                         val dayLabel = if (day == today) "今天"
                         else "${day.monthValue}月${day.dayOfMonth}日 周${ScheduleEngine.weekdayName(ScheduleEngine.weekdayOf(day))}"
                         Text("$dayLabel 这节课是否自动免打扰（两小节并为一个开关）。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (course.dndPolicy == DndPolicy.OFF) {
+                            Text("本学期已关闭自动免打扰；在这里打开可以只给这一天单独恢复。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         // 大节 = 相邻两小节（1-2、3-4…）：末节若落单则单独成组
                         (course.startPeriod..course.endPeriod).chunked(2).forEach { group ->
                             val p0 = group.first()
                             val p1 = group.last()
-                            val suppressed = group.all { ScheduleEngine.dndSuppressed(rules, course.id, ep, it) }
+                            // 最终是否自动免打扰（M93）：学期关闭可被这一天的恢复规则覆盖
+                            val active = group.all { ScheduleEngine.dndActive(course, rules, ep, it) }
                             val timeText = run {
                                 val s = periods.getOrNull(p0 - 1)?.startMin
                                 val e = periods.getOrNull(p1 - 1)?.endMin
@@ -982,11 +1002,11 @@ fun CourseDndDialog(
                                         if (p0 == p1) "第$p0 节 $timeText" else "第$p0–$p1 节 $timeText",
                                         fontSize = 13.sp, fontWeight = FontWeight.Medium
                                     )
-                                    Text(if (suppressed) "不静音" else "自动", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(if (active) "自动" else "不静音", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Switch(
-                                    checked = !suppressed,
-                                    onCheckedChange = { on -> vm.setCourseDndRange(course, ep, ep, p0, p1, !on) }
+                                    checked = active,
+                                    onCheckedChange = { vm.setCourseDndRange(course, ep, ep, p0, p1, active) }
                                 )
                             }
                         }

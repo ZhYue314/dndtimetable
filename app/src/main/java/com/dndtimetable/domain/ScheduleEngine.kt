@@ -22,8 +22,8 @@ import java.util.Locale
  * 计算「第几周」「课程今天是否生效」以及「免打扰时间窗与下一次触发」。
  * 静音窗口由课程的【节次区间】叠加【该节是否自动静音】决定，并受
  * ① 课程整体策略（[Course.dndPolicy]：继承/关闭/单独方式）
- * ② 单节课免打扰规则（[CourseDndRule]：本学期/本周/本节课三级抑制）
- * 两者约束。
+ * ② 单节课免打扰规则（[CourseDndRule]）两者约束：
+ *    规则带 `enabled=true` = 该范围抑制（不静音），带 `enabled=false` = 恢复静音（可覆盖学期整体关闭，M93）。
  */
 object ScheduleEngine {
 
@@ -132,6 +132,42 @@ object ScheduleEngine {
         }
         return suppressed
     }
+
+    /**
+     * 单课规则在该日该节上的**最终**状态（M93）：null = 没有命中任何规则，true = 抑制（不静音），
+     * false = 恢复（强制自动免打扰，可覆盖「学期整体关闭」）。
+     * 越具体的规则优先级越高：带节次的（当天/某几节）> 只带日期的（整周）；同优先级后出现的覆盖先出现的。
+     */
+    fun dndRuleState(rules: List<CourseDndRule>, courseId: Long, dateEpoch: Long, period: Int): Boolean? {
+        var best: Boolean? = null
+        var bestRank = -1
+        for (r in rules) {
+            if (r.courseId != courseId) continue
+            if (dateEpoch < r.dateStart || dateEpoch > r.dateEnd) continue
+            val hasPeriod = r.periodStart != null && r.periodEnd != null
+            val rank: Int
+            if (hasPeriod) {
+                if (period !in r.periodStart!!..r.periodEnd!!) continue
+                rank = 2
+            } else {
+                rank = 1
+            }
+            if (rank >= bestRank) { best = r.enabled; bestRank = rank }
+        }
+        return best
+    }
+
+    /**
+     * 该课在 [dateEpoch] 第 [period] 节最终是否自动免打扰（M93）。
+     * 关键：单课规则可以「恢复」被学期整体关闭（[DndPolicy.OFF]）的课——网课默认整学期不静音，
+     * 但某一天/某一周想临时打开免打扰时，原来的「抑制」模型永远改不回来（用户反馈的问题根因）。
+     */
+    fun dndActive(course: Course, rules: List<CourseDndRule>, dateEpoch: Long, period: Int): Boolean =
+        when (dndRuleState(rules, course.id, dateEpoch, period)) {
+            true -> false          // 规则：抑制（不静音）
+            false -> true          // 规则：恢复（强制静音）
+            null -> !dndOffForSemester(course)
+        }
 
     /** 该课整体策略；CUSTOM 时返回课程自定义方式，其余返回 null（=继承全局/关闭）。 */
     fun customConfig(course: Course): DndConfig? =
@@ -362,15 +398,14 @@ object ScheduleEngine {
         return SyncResult(silentNow, next, curWindow?.second?.toEpochMilli())
     }
 
-    /** 一门课在 [dateEpoch] 这一天的生效节次（自动静音 + 未被单节课规则关掉）。 */
+    /** 一门课在 [dateEpoch] 这一天的生效节次（自动静音 + 单节课规则命中后的最终状态，M93）。 */
     fun effectivePeriods(
         c: Course, periods: List<Period>, rules: List<CourseDndRule>, dateEpoch: Long
     ): List<Pair<Int, Period>> {
-        if (c.dndPolicy == DndPolicy.OFF) return emptyList()
         return (c.startPeriod..c.endPeriod).mapNotNull { p ->
             val per = periods.getOrNull(p - 1) ?: return@mapNotNull null
             if (!per.auto) return@mapNotNull null
-            if (dndSuppressed(rules, c.id, dateEpoch, p)) return@mapNotNull null
+            if (!dndActive(c, rules, dateEpoch, p)) return@mapNotNull null
             p to per
         }
     }

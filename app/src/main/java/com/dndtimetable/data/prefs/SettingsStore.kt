@@ -238,6 +238,7 @@ class SettingsStore(private val context: Context) {
             "dev_offset_min" to "模拟时间偏移(分钟)",
             "guide_seen" to "新手引导已看",
             "force_zero_volume" to "兼容模式·强制降音量",
+            "hw_accel_web" to "作业页硬件加速（实验）",
             "online_dnd_backfilled" to "网络课免打扰回填标记",
             "jiaowu_url" to "教务网页地址",
             "update_dismissed" to "已忽略的更新版本",
@@ -273,6 +274,7 @@ class SettingsStore(private val context: Context) {
         private val DEV_OFFSET = intPreferencesKey("dev_offset_min")
         private val GUIDE_SEEN = booleanPreferencesKey("guide_seen")
         private val FORCE_ZERO_VOLUME = booleanPreferencesKey("force_zero_volume")
+    private val HW_ACCEL_WEB = booleanPreferencesKey("hw_accel_web")
         private val ONLINE_DND_BACKFILLED = booleanPreferencesKey("online_dnd_backfilled")
         private val JIAOWU_URL = stringPreferencesKey("jiaowu_url")
         private val UPDATE_DISMISSED = stringPreferencesKey("update_dismissed")
@@ -450,6 +452,13 @@ class SettingsStore(private val context: Context) {
      */
     val forceZeroVolume: Flow<Boolean> = context.dataStore.data.map { it[FORCE_ZERO_VOLUME] ?: false }
     suspend fun setForceZeroVolume(b: Boolean) { edit { it[FORCE_ZERO_VOLUME] = b } }
+
+    /**
+     * 作业页渲染层（M94 实验项 → M95 默认硬件）：true = 硬件加速（M95 用户实测本机可用、滚动更顺），
+     * false = 软件层（极少数 ROM 硬件层会把整个窗口画白时回退用）。只影响作业详情 WebView。
+     */
+    val hwAccelWeb: Flow<Boolean> = context.dataStore.data.map { it[HW_ACCEL_WEB] ?: true }
+    suspend fun setHwAccelWeb(b: Boolean) { edit { it[HW_ACCEL_WEB] = b } }
 
     /**
      * 「网络课/MOOC 默认不自动免打扰」的一次性回填标记：

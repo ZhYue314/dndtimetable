@@ -155,16 +155,25 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   margin:0 -12px 8px;
   padding:6px 12px 7px;
   background:var(--dnd-bar-bg);
-  /* M92：毛玻璃——低 alpha 底色 + 背景模糊（下面滚过的题目内容会被糊开透上来），
-     深/浅色页面下一眼就能看出是半透明而不是一条实心色带。 */
-  -webkit-backdrop-filter:blur(14px) saturate(180%);
-  backdrop-filter:blur(14px) saturate(180%);
+  /* M96：磨砂玻璃不能直接放在 .dnd-sticky 上——那样它会成为「backdrop root」，
+     展开后的多行题号浮层（它的子元素、且伸出吸顶条范围）自己再设 backdrop-filter 就取不到页面背景，
+     表现为展开时没有模糊。改为用 ::before 铺一条负责模糊的底，吸顶条本身不再生成 backdrop root，
+     浮层就能各自模糊了（单行/进度行由这条 ::before 负责，多行浮层由自己负责）。 */
   border-bottom:1px solid var(--dnd-bar-line);
   /* 展开/收起时底色在半透明与「更透一点」之间平滑过渡（M91）。
      注意：**不能再过渡到不透明的 --dnd-card**——M90 就是这么做的，用户反馈「题号选择器上的
-     进度条背景变成不透明的背景」；展开后的题号面板是独立悬浮窗，自带不透明底，吸顶条保持
-     半透明才能看到下面的题目内容。 */
+     进度条背景变成不透明的背景」。 */
   transition:background-color var(--dnd-anim) var(--dnd-ease);
+}
+
+#dnd-app .dnd-sticky::before{
+  content:"";
+  position:absolute;
+  inset:0;
+  z-index:-1;
+  pointer-events:none;
+  -webkit-backdrop-filter:blur(14px) saturate(180%);
+  backdrop-filter:blur(14px) saturate(180%);
 }
 
 #dnd-app .dnd-sticky.is-navopen{
@@ -270,7 +279,10 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
 }
 
 /* 「题号」展开：多行题号改为**悬浮面板**（M90）——绝对定位在吸顶条下方，不参与页面布局，
-   所以展开/收起不会把下面的题目卡片往下挤；面板自带不透明底、圆角和投影，内部可纵向滚动。
+   所以展开/收起不会把下面的题目卡片往下挤；内部可纵向滚动。
+   M93：面板底色改成和单行题号条**完全一样**（`--dnd-bar-bg` 半透明，不再用不透明的 --dnd-card），
+   收起/展开两种状态的底一致；圆角和投影保留，边线用吸顶条同款半透明线。
+   M95：面板也加磨砂玻璃（和吸顶条/单行同一套），硬件渲染下滚动更顺。
    top / max-height 由 JS 按「进度行底部」和「屏幕可用高度」写内联 px（该 WebView 里 vh 解析为 0）。 */
 #dnd-app .dnd-sticky.is-navopen .dnd-nav{
   position:absolute;
@@ -285,10 +297,20 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
   overflow-y:auto;
   padding:2px 12px 8px;
   margin:0;
-  background:var(--dnd-card);
+  background:var(--dnd-bar-bg);
+  -webkit-backdrop-filter:blur(14px) saturate(180%);
+  backdrop-filter:blur(14px) saturate(180%);
   border-radius:0 0 14px 14px;
+  border-top:1px solid var(--dnd-bar-line);
   box-shadow:var(--dnd-shadow2);
+  transition:background-color var(--dnd-anim) var(--dnd-ease);
 }
+
+/* 单行横向题号条尾部补位（M95）：不可见，只用来让「最后不满 10 个」的那一页也能左对齐滚到；
+   展开成多行面板时隐藏（否则会占掉一行里的位置）。 */
+#dnd-app .dnd-nav-pad{ flex:0 0 auto; height:1px; pointer-events:none; }
+
+#dnd-app .dnd-sticky.is-navopen .dnd-nav-pad{ display:none!important; }
 
 #dnd-app .dnd-nav-sep{ display:none; }   /* 分段竖线：会占位导致单行挤不下 10 个题号，统一不显示（M92） */
 
@@ -319,6 +341,9 @@ html.dnd-ps #fanyaMarking, html.dnd-ps .subNav, html.dnd-ps .het40, html.dnd-ps 
 }
 
 #dnd-app .dnd-nav-item:active{ transform:scale(.94); }
+
+/* 3 位数（100+）：字号略小，任何屏宽下都能放进同一个题框（M94） */
+#dnd-app .dnd-nav-item.is3{ font-size:11.5px; letter-spacing:-.2px; }
 
 /* 已答 = 实心蓝（“2题”样式）；当前 = 浅蓝底（“1题”样式）；未答 = 透明底只留框线（M81） */
 #dnd-app .dnd-nav-item.is-done{ border-color:var(--dnd-brand); background:var(--dnd-brand); color:#fff; }

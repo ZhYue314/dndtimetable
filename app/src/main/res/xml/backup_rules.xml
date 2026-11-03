@@ -6,4 +6,5 @@
 <full-backup-content>
     <exclude domain="root" path="app_webview/" />
     <exclude domain="file" path="homework_cache.json" />
+    <exclude domain="file" path="homework_works_cache.json" />
 </full-backup-content>

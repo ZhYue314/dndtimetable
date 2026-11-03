@@ -33,6 +33,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -127,6 +129,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -344,25 +347,53 @@ fun App(
     Scaffold { padding ->
         // 顶级页左右滑切换（顺序 = 底部导航：作业 / 首页 / 课表 / 设置）。
         // 课表页把周日手势限制在网格区域，标题/工具条区域留给这里切页面，避免与「切周」抢手势。
+        // 作业页（M101）：只接管「左滑切下一页」；右滑不消费，交给列表里的「右滑归档」。
         val swipeThreshold = with(LocalDensity.current) { 96.dp.toPx() }
-        val swipeMod = if (screen in TopTabs && screen != Screen.Homework && !homeworkDetailOpen) {
+        fun switchPage(by: Int) {
+            val idx = TopTabs.indexOfFirst { it == screen }
+            val targetIdx = idx + by
+            if (idx >= 0 && targetIdx in TopTabs.indices) {
+                val target = TopTabs[targetIdx]
+                AppLog.a("页面滑动切换 ${screenName(screen)} → ${screenName(target)}")
+                if (target == Screen.Courses) coursesFrom = Screen.Home
+                screen = target
+            }
+        }
+        val swipeMod = if (screen in TopTabs && !homeworkDetailOpen) {
             Modifier.pointerInput(screen) {
-                var total = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = { total = 0f },
-                    onDragEnd = {
-                        if (kotlin.math.abs(total) > swipeThreshold) {
-                            val idx = TopTabs.indexOfFirst { it == screen }
-                            val targetIdx = if (total < 0f) idx + 1 else idx - 1   // 左滑→右一页，右滑→左一页
-                            if (idx >= 0 && targetIdx in TopTabs.indices) {
-                                val target = TopTabs[targetIdx]
-                                AppLog.a("页面滑动切换 ${screenName(screen)} → ${screenName(target)}")
-                                if (target == Screen.Courses) coursesFrom = Screen.Home
-                                screen = target
+                if (screen == Screen.Homework) {
+                    // 作业页：手动判方向——左滑切下一页（消费事件），右滑一律不消费，交给列表行的「右滑归档」
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var total = 0f
+                        var claimed = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            total += change.positionChangeIgnoreConsumed().x
+                            if (!claimed) {
+                                if (kotlin.math.abs(total) > touchSlop) {
+                                    if (total < 0f) claimed = true else return@awaitEachGesture   // 右滑：不接管
+                                }
+                            } else {
+                                change.consume()
                             }
                         }
+                        if (claimed && total < -swipeThreshold) switchPage(1)
                     }
-                ) { change, amount -> change.consume(); total += amount }
+                } else {
+                    var total = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { total = 0f },
+                        onDragEnd = {
+                            if (kotlin.math.abs(total) > swipeThreshold) {
+                                switchPage(if (total < 0f) 1 else -1)   // 左滑→右一页，右滑→左一页
+                            }
+                        }
+                    ) { change, amount -> change.consume(); total += amount }
+                }
             }
         } else {
             Modifier

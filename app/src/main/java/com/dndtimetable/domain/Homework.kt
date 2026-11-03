@@ -36,25 +36,33 @@ data class HomeworkItem(
     val key: String get() = raw.ifBlank { "$course|$title|$leftTime" }
 }
 
-/** 作业分组（分组名即展示文案）。 */
+/** 作业状态分组（分组名即展示文案，顺序固定：待提交 → 已完成 → 未完成）。 */
 enum class HomeworkBucket(val title: String) {
-    URGENT("即将截止"),
     PENDING("待提交"),
-    EXPIRED("已截止"),
     DONE("已完成"),
-    OTHER("其他课程")
+    MISSED("未完成")
 }
 
-data class HomeworkGroup(val bucket: HomeworkBucket, val items: List<HomeworkItem>)
+/**
+ * 作业分组（M100）：状态分组（[bucket] 非空）或课程分组（[course] 非空）。
+ * 作业页先按状态列三行，再按课程名逐门列出（同一门课的作业会同时出现在状态分组和课程分组里）。
+ * [key] 供列表 key / 展开状态使用。
+ */
+data class HomeworkGroup(
+    val bucket: HomeworkBucket? = null,
+    val course: String = "",
+    val items: List<HomeworkItem>
+) {
+    val key: String get() = bucket?.let { "status:" + it.name } ?: "course:$course"
+    val title: String get() = bucket?.title ?: course
+    val isCourse: Boolean get() = bucket == null
+}
 
 /** 作业列表的解析 / 分组 / 缓存编解码（纯 Kotlin，可 JVM 单测）。 */
 object HomeworkList {
 
     /** 一排文案里的可能格式：绝对日期（2026-10-25 23:59 / 2026/10/25 / 2026年10月25日）。 */
     private val ABS_DATE = Regex("""(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:\s+(\d{1,2}):(\d{2}))?""")
-
-    /** 只取日期部分（用于学期归属判断）。 */
-    private val DATE_ALL = Regex("""(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?""")
 
     /**
      * 解析 WebView `evaluateJavascript` 的回调值。
@@ -97,42 +105,29 @@ object HomeworkList {
 
     /**
      * 分组（空组不返回，顺序固定）：
-     * 即将截止（≤24h 未交）→ 待提交（>24h/截止未知 未交）→ 已截止（未交但已过期）
-     * → 已完成（已完成/待批阅）→ 其他课程（非本学期课程，全部状态都放这里）。
+     * 1. 待提交：未交且还有剩余时间（含截止未知）；
+     * 2. 已完成：已完成/待批阅；
+     * 3. 未完成：过了截止时间还没交（页面给「已过期/已截止」或过去的绝对日期）；
+     * 4~n. 课程分组：所有作业按课程名归类，**按课程名首字母（中文按拼音）排序**（M108）。
      *
-     * 学期归属判定（按「是否还在提交期内」优先）：
-     * 1. 行内有剩余时间（未过期）→ 本学期（有剩余时间说明是新布置的作业，不依赖课程名）；
-     * 2. 无剩余时间但有行内日期：全部早于「开学日−7 天」→ 其他课程；有学期内日期 → 本学期；
-     * 3. 无剩余时间也无日期：课表课程名比较（归一后全等；页面截断允许短名≥5 字、长度差≤2 的前缀匹配）；
-     * 4. 课表与开学日都没有 → 不做「其他课程」分组。
+     * [extraCourses]：还没有任何作业、但需要显示出来的课程（M108：用户手动恢复的「自动归档空课程」），
+     * 会作为 0 项的空课程分组追加，排序规则同上。
      *
-     * @param currentCourses 当前课表的课程名（为空表示无法判断、不产生「其他课程」组）
-     * @param semesterStartEpochDay 本学期开学日的 epochDay（为空表示无法判断）
+     * M101 起不再做学期过滤：学习通里全部课程的作业都显示，往年课程的作业由用户手动归档。
      */
     fun groups(
         items: List<HomeworkItem>,
         nowMs: Long = System.currentTimeMillis(),
-        currentCourses: Collection<String> = emptyList(),
-        semesterStartEpochDay: Long? = null
+        extraCourses: List<String> = emptyList()
     ): List<HomeworkGroup> {
-        val names = currentCourses.mapNotNull { normalizeCourse(it).takeIf(String::isNotBlank) }
-        val canDetect = names.isNotEmpty() || semesterStartEpochDay != null
-        val (other, mine) = if (!canDetect) {
-            emptyList<HomeworkItem>() to items
-        } else {
-            items.partition { !isCurrentSemesterItem(it, nowMs, semesterStartEpochDay, names) }
-        }
-
-        val urgent = ArrayList<HomeworkItem>()
         val pending = ArrayList<HomeworkItem>()
-        val expired = ArrayList<HomeworkItem>()
         val done = ArrayList<HomeworkItem>()
-        for (i in mine) {
+        val missed = ArrayList<HomeworkItem>()
+        for (i in items) {
             val rem = remainingMinutes(i.leftTime, nowMs)
             when {
                 i.finished -> done += i
-                rem != null && rem < 0 -> expired += i
-                rem != null && rem <= 1440 -> urgent += i
+                rem != null && rem < 0 -> missed += i
                 else -> pending += i
             }
         }
@@ -141,85 +136,54 @@ object HomeworkList {
             compareBy({ remainingMinutes(it.leftTime, nowMs) ?: Int.MAX_VALUE }, { it.course }, { it.title })
         )
 
-        return listOfNotNull(
-            HomeworkGroup(HomeworkBucket.URGENT, byTime(urgent)).takeIf { it.items.isNotEmpty() },
-            HomeworkGroup(HomeworkBucket.PENDING, byTime(pending)).takeIf { it.items.isNotEmpty() },
-            HomeworkGroup(HomeworkBucket.EXPIRED, byTime(expired)).takeIf { it.items.isNotEmpty() },
+        val statusGroups = listOfNotNull(
+            HomeworkGroup(HomeworkBucket.PENDING, items = byTime(pending)).takeIf { it.items.isNotEmpty() },
             // 已完成：学习通列表不返回提交时间，只能按页面原始顺序（服务端顺序）展示
-            HomeworkGroup(HomeworkBucket.DONE, done.sortedBy { it.seq }).takeIf { it.items.isNotEmpty() },
-            HomeworkGroup(HomeworkBucket.OTHER, other.sortedWith(compareBy({ it.course }, { it.title })))
-                .takeIf { it.items.isNotEmpty() }
+            HomeworkGroup(HomeworkBucket.DONE, items = done.sortedBy { it.seq }).takeIf { it.items.isNotEmpty() },
+            HomeworkGroup(HomeworkBucket.MISSED, items = byTime(missed)).takeIf { it.items.isNotEmpty() }
         )
-    }
 
-    /**
-     * M96：过滤「确定是旧学期」的作业——行内发布/截止日期**全部**早于「开学日 − 7 天」、
-     * 且课程不在当前课表里的条目直接不显示。
-     * 学习通课程列表里包含历史课程（M95 起课程全抓），会带出旧学期作业；用户要求作业页不要出现。
-     * 任何日期落在本学期附近、或没有日期、或课程名能在课表里匹配到的条目都保留，避免误杀
-     * 「课名与课表对不上」的本学期课（如课表「数字电路逻辑设计」/ 学习通「数字电路技术基础2021」——
-     * 它的作业通常有本学期日期，所以会被保留）。
-     */
-    fun filterCurrentSemester(
-        items: List<HomeworkItem>,
-        semesterStartEpochDay: Long?,
-        currentCourses: Collection<String> = emptyList(),
-        nowMs: Long = System.currentTimeMillis()
-    ): List<HomeworkItem> {
-        if (semesterStartEpochDay == null) return items
-        val names = currentCourses.mapNotNull { normalizeCourse(it).takeIf(String::isNotBlank) }
-        if (names.isEmpty()) return items          // 课表课程名不可用：不做过滤，避免误杀
-        val cutoff = semesterStartEpochDay - 7
-        return items.filter { item ->
-            val rem = remainingMinutes(item.leftTime, nowMs)
-            if (rem != null && rem >= 0) return@filter true          // 还在提交期内 = 新作业
-            val dates = (datesIn(item.rowText) + datesIn(item.leftTime)).distinct()
-            if (dates.isEmpty()) return@filter true                  // 无法判断 → 保留
-            if (dates.any { it >= cutoff }) return@filter true       // 本学期日期 → 保留
-            matchesCourse(item.course, names)                        // 日期全旧：课表里的课保留，其它过滤
-        }
-    }
-
-    /**
-     * 本学期课程判定：
-     * 有剩余时间（未过期）→ 新布置作业，直接算本学期；
-     * 否则再看行内日期（全部早于开学日−7 天 = 上学期遗留）；无日期才用课表课程名比较。
-     */
-    private fun isCurrentSemesterItem(
-        item: HomeworkItem,
-        nowMs: Long,
-        semesterStartEpochDay: Long?,
-        tableNames: List<String>
-    ): Boolean {
-        // 1) 有剩余时间 = 还在提交期内，说明是新布置的本学期作业（不依赖课程名）
-        val rem = remainingMinutes(item.leftTime, nowMs)
-        if (rem != null && rem >= 0) return true
-
-        // 2) 无剩余时间：行内日期能判断时以日期为准
-        if (semesterStartEpochDay != null) {
-            val dates = (datesIn(item.rowText) + datesIn(item.leftTime)).distinct()
-            if (dates.isNotEmpty()) {
-                return dates.any { it >= semesterStartEpochDay - 7 }
+        // 课程分组：按课程名首字母（中文拼音）排序；组内未交的按截止时间、已完成的按页面顺序
+        val byCourse = items.groupBy { it.course.trim().ifBlank { "未命名课程" } }
+        val courseGroups = byCourse
+            .map { (course, list) ->
+                HomeworkGroup(
+                    course = course,
+                    items = list.filter { !it.finished }.sortedWith(
+                        compareBy({ remainingMinutes(it.leftTime, nowMs) ?: Int.MAX_VALUE }, { it.title })
+                    ) + list.filter { it.finished }.sortedBy { it.seq }
+                )
             }
+            .toMutableList()
+        // 没有任何作业但需要显示的课程（用户恢复的自动归档空课程）
+        for (name in extraCourses) {
+            val n = name.trim()
+            if (n.isBlank() || byCourse.containsKey(n)) continue
+            if (courseGroups.any { it.course == n }) continue
+            courseGroups += HomeworkGroup(course = n, items = emptyList())
         }
+        val sortedCourses = courseGroups.sortedWith(
+            Comparator { a, b -> compareCourseNames(a.course, b.course) }
+        )
 
-        // 3) 无日期：作业课程名与课表课程名比较
-        val c = normalizeCourse(item.course)
-        if (c.isBlank()) return true
-        if (tableNames.isEmpty()) return true   // 无法比较时不做归并
-        return matchesCourse(item.course, tableNames)
+        return statusGroups + sortedCourses
     }
 
-    /** 从文案里提取所有日期（epochDay）：2026-10-25 / 2026/10/25 / 2026年10月25日。 */
-    fun datesIn(text: String): List<Long> {
-        if (text.isBlank()) return emptyList()
-        return DATE_ALL.findAll(text).mapNotNull { m ->
-            runCatching {
-                LocalDate.of(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
-                    .toEpochDay()
-            }.getOrNull()
-        }.toList()
-    }
+    /**
+     * 课程名首字母排序（M108）：中文用 `Collator(Locale.CHINA)` 按拼音比较，
+     * 非中文/相同拼音再按原字符串；比较器每次新建（`Collator` 非线程安全）。
+     */
+    fun compareCourseNames(a: String, b: String): Int = runCatching {
+        val collator = java.text.Collator.getInstance(java.util.Locale.CHINA).apply {
+            strength = java.text.Collator.PRIMARY
+        }
+        val r = collator.compare(a, b)
+        if (r != 0) r else a.compareTo(b)
+    }.getOrDefault(a.compareTo(b))
+
+    /** 按首字母（中文拼音）排序一份课程名列表（M108，供「已归档」等列表复用）。 */
+    fun sortCourseNames(names: Collection<String>): List<String> =
+        names.toList().sortedWith(Comparator { a, b -> compareCourseNames(a, b) })
 
     /** 未完成且截止时间已过（含「已过期/已截止/已结束」文案与过去的绝对日期）。 */
     fun isExpired(item: HomeworkItem, nowMs: Long): Boolean {
@@ -257,24 +221,6 @@ object HomeworkList {
         s = s.replace(Regex("""[《》\s·・,，.。:：;；!！?？'"“”‘’—\-_/\\|]"""), "")
         s = s.replace(Regex("""[.…]+$"""), "")
         return s.lowercase()
-    }
-
-    /**
-     * 课程是否属于当前课表：归一后**全等**才直接算匹配；前缀匹配只用于「页面截断」场景，
-     * 且要求短名 ≥5 字、长度差 ≤2（避免「大学物理实验」被「大学物理」误匹配）。
-     * 注意：不按「公共前缀」放宽——「大学物理实验」/「大学物理(下)」这类前缀相同但不是同一门课，
-     * 放宽会把旧课程误判成本学期（M96 试过，单测拦下）。
-     */
-    private fun matchesCourse(course: String, normalized: List<String>): Boolean {
-        val c = normalizeCourse(course)
-        if (c.length < 2) return true
-        return normalized.any { n ->
-            if (n.length < 2) return@any false
-            if (c == n) return@any true
-            val short = if (c.length <= n.length) c else n
-            val long = if (c.length <= n.length) n else c
-            short.length >= 5 && long.length - short.length <= 2 && long.startsWith(short)
-        }
     }
 
     /**
@@ -369,6 +315,70 @@ data class PcWork(
     val raw: String,
     val rowText: String
 )
+
+/**
+ * 「按课程」作业列表缓存的编解码（M102，纯 Kotlin，可 JVM 单测）。
+ *
+ * 作业列表缓存以前只在内存里，App 每次重启都要把每门课重新请求一遍（约 2 个请求/课程），
+ * 课程多了就很容易被学习通 202 反爬。落盘后重启也能复用，只需要补充真正过期的课程。
+ * key = 缓存键（M103 起为 `id:courseId|classId` 或 `name:课程名`），value = 抓取时间 + 该课程的作业列表。
+ */
+object HomeworkWorksCacheCodec {
+
+    private const val VERSION = 1
+
+    data class Entry(val at: Long, val works: List<PcWork>)
+
+    fun encode(entries: Map<String, Entry>): String = JSONObject().apply {
+        put("version", VERSION)
+        put("courses", JSONArray().apply {
+            entries.forEach { (name, e) ->
+                put(JSONObject().apply {
+                    put("course", name)
+                    put("at", e.at)
+                    put("works", JSONArray().apply {
+                        e.works.forEach { w ->
+                            put(
+                                JSONArray()
+                                    .put(w.title).put(w.status).put(w.leftTime).put(w.raw).put(w.rowText)
+                            )
+                        }
+                    })
+                })
+            }
+        })
+    }.toString()
+
+    /** 解码并丢掉超过 [ttlMs] 的课程；坏数据按「没有缓存」处理（不影响列表显示）。 */
+    fun decode(text: String?, ttlMs: Long, nowMs: Long = System.currentTimeMillis()): Map<String, Entry> {
+        if (text.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(text)
+            val arr = root.optJSONArray("courses") ?: return emptyMap()
+            val out = LinkedHashMap<String, Entry>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val name = o.optString("course").trim()
+                val at = o.optLong("at", 0L)
+                if (name.isBlank() || at <= 0L || nowMs - at > ttlMs) continue
+                val wArr = o.optJSONArray("works") ?: JSONArray()
+                val works = ArrayList<PcWork>(wArr.length())
+                for (j in 0 until wArr.length()) {
+                    val a = wArr.optJSONArray(j) ?: continue
+                    works += PcWork(
+                        title = a.optString(0),
+                        status = a.optString(1),
+                        leftTime = a.optString(2),
+                        raw = a.optString(3),
+                        rowText = a.optString(4)
+                    )
+                }
+                out[name] = Entry(at, works)
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+}
 
 /**
  * 学习通电脑版页面的 HTML 解析：

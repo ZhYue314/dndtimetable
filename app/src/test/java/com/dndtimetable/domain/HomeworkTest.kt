@@ -82,63 +82,59 @@ class HomeworkTest {
     }
 
     @Test
-    fun `groups 按状态分四组并用课表识别其他课程`() {
+    fun `groups 状态分组：待提交 已完成 未完成`() {
         val now = 1_700_000_000_000L
-        val urgent = item(title = "急", leftTime = "剩余 5 小时")
+        val soon = item(title = "急", leftTime = "剩余 5 小时")
         val pending = item(title = "缓", leftTime = "剩余 3 天")
-        val expired = item(title = "过期", leftTime = "已过期")
-        val done = item(title = "已完成", status = "已完成", leftTime = "剩余 2 天")
-        val other = item(course = "上学期高数", title = "旧作业", status = "未提交", leftTime = "已过期")
+        val missed = item(title = "过期", leftTime = "已过期")
+        val done = item(title = "做完", status = "已完成", leftTime = "剩余 2 天")
 
-        val groups = HomeworkList.groups(
-            listOf(urgent, pending, expired, done, other), now,
-            currentCourses = listOf("高等数学", "大学物理")
-        )
+        val groups = HomeworkList.groups(listOf(soon, pending, missed, done), now)
         assertEquals(
-            listOf(
-                HomeworkBucket.URGENT,
-                HomeworkBucket.PENDING,
-                HomeworkBucket.EXPIRED,
-                HomeworkBucket.DONE,
-                HomeworkBucket.OTHER
-            ),
-            groups.map { it.bucket }
+            listOf(HomeworkBucket.PENDING, HomeworkBucket.DONE, HomeworkBucket.MISSED),
+            groups.map { it.bucket }.take(3)
         )
-        assertEquals("急", groups[0].items[0].title)
-        assertEquals("过期", groups[2].items[0].title)
-        assertEquals("旧作业", groups[4].items[0].title)
-        // 其他课程不参与前四组，总数不变
-        assertEquals(5, groups.sumOf { it.items.size })
-        assertTrue(groups.take(4).none { g -> g.items.any { it.course == "上学期高数" } })
+        // 待提交按剩余时间升序（5 小时 < 3 天）
+        assertEquals(listOf("急", "缓"), groups[0].items.map { it.title })
+        assertEquals(listOf("过期"), groups[2].items.map { it.title })
     }
 
     @Test
-    fun `groups 有剩余时间时不看课程名直接算本学期`() {
-        val start = java.time.LocalDate.of(2026, 8, 31).toEpochDay()
+    fun `groups 状态分组之后按课程名分组（首字母拼音排序）`() {
+        val now = 1_700_000_000_000L
+        val a = HomeworkItem("高等数学", "第十次作业", "已完成", "", "r1", 0, "")
+        val b = HomeworkItem("高等数学", "第十一次作业", "未提交", "剩余 3 天", "r2", 1, "")
+        val c = HomeworkItem("大学物理", "实验报告", "已完成", "", "r3", 2, "")
+        val groups = HomeworkList.groups(listOf(a, b, c), now)
+        val courses = groups.filter { it.isCourse }
+        // M108：课程分组按课程名首字母（中文拼音）排序 → 大学物理(d) 在 高等数学(g) 前
+        assertEquals(listOf("大学物理", "高等数学"), courses.map { it.course })
+        // 课程分组里未交的排前面
+        assertEquals(listOf("第十一次作业", "第十次作业"), courses[1].items.map { it.title })
+        assertEquals("course:高等数学", courses[1].key)
+        assertEquals("高等数学", courses[1].title)
+    }
+
+    @Test
+    fun `groups 空课程分组：恢复出来的无作业课程以 0 项显示`() {
+        val now = 1_700_000_000_000L
+        val a = HomeworkItem("数据结构", "实验一", "已完成", "", "r1", 0, "")
+        val groups = HomeworkList.groups(listOf(a), now, extraCourses = listOf("贵州省情", "数据结构"))
+        val courses = groups.filter { it.isCourse }
+        // 空课程按首字母排序（贵州 g 在 数据 s 前），已有的课程不会重复加
+        assertEquals(listOf("贵州省情", "数据结构"), courses.map { it.course })
+        assertTrue(courses[0].items.isEmpty())
+        assertEquals(1, courses[1].items.size)
+    }
+
+    @Test
+    fun `groups 有剩余时间的未交作业进待提交`() {
         val now = java.time.LocalDateTime.of(2026, 10, 23, 17, 0)
             .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
         // 学习通课程名是「计信学院-大学物理...」、课表里没有，但有剩余时间 → 本学期待提交
         val physics = HomeworkItem("计信学院-大学物理...", "物理作业", "未提交", "剩余 2 天", "r", 0, "")
-        val groups = HomeworkList.groups(
-            listOf(physics), now,
-            currentCourses = listOf("高等数学"),
-            semesterStartEpochDay = start
-        )
-        assertEquals(listOf(HomeworkBucket.PENDING), groups.map { it.bucket })
-    }
-
-    @Test
-    fun `groups 无剩余时间且无日期时按课表课程名兜底（不在课表归其他）`() {
-        val now = 1_700_000_000_000L
-        val lab = HomeworkItem("大学物理实验", "实验报告", "已完成", "", "r-lab", 0, "")
-        val inTable = HomeworkItem("高等数学", "高数作业", "已完成", "", "r2", 1, "")
-        val groups = HomeworkList.groups(
-            listOf(lab, inTable), now,
-            currentCourses = listOf("高等数学", "大学物理(下)")
-        )
-        assertEquals(listOf(HomeworkBucket.DONE, HomeworkBucket.OTHER), groups.map { it.bucket })
-        assertEquals("高数作业", groups[0].items[0].title)
-        assertEquals("大学物理实验", groups[1].items[0].course)
+        val groups = HomeworkList.groups(listOf(physics), now)
+        assertEquals(HomeworkBucket.PENDING, groups[0].bucket)
     }
 
     @Test
@@ -146,27 +142,9 @@ class HomeworkTest {
         val now = 1_700_000_000_000L
         val a = HomeworkItem("高等数学", "先交的", "已完成", "", "", seq = 0)
         val b = HomeworkItem("高等数学", "后交的", "已完成", "", "", seq = 1)
-        val groups = HomeworkList.groups(listOf(b, a), now, currentCourses = listOf("高等数学"))
+        val groups = HomeworkList.groups(listOf(b, a), now)
+        assertEquals(HomeworkBucket.DONE, groups[0].bucket)
         assertEquals(listOf("先交的", "后交的"), groups[0].items.map { it.title })
-    }
-
-    @Test
-    fun `groups 课表为空时不产生其他课程组`() {
-        val now = 1_700_000_000_000L
-        val a = item(course = "任意课程", leftTime = "剩余 2 天")
-        val b = item(course = "另一门", leftTime = "已过期")
-        val groups = HomeworkList.groups(listOf(a, b), now, currentCourses = emptyList())
-        assertEquals(listOf(HomeworkBucket.PENDING, HomeworkBucket.EXPIRED), groups.map { it.bucket })
-        assertEquals(2, groups.sumOf { it.items.size })
-    }
-
-    @Test
-    fun `groups 兼容页面截断的课程名（前缀匹配）`() {
-        val now = 1_700_000_000_000L
-        val truncated = item(course = "《算法设计与分...》", leftTime = "剩余 2 天")
-        val groups = HomeworkList.groups(listOf(truncated), now, currentCourses = listOf("算法设计与分析"))
-        assertEquals(1, groups.size)
-        assertEquals(HomeworkBucket.PENDING, groups[0].bucket)
     }
 
     @Test
@@ -174,50 +152,8 @@ class HomeworkTest {
         val now = 1_700_000_000_000L
         val far = item(title = "远", leftTime = "剩余 5 天")
         val near = item(title = "近", leftTime = "剩余 2 天")
-        val groups = HomeworkList.groups(listOf(far, near), now, currentCourses = listOf("高等数学"))
+        val groups = HomeworkList.groups(listOf(far, near), now)
         assertEquals(listOf("近", "远"), groups[0].items.map { it.title })
-    }
-
-    @Test
-    fun `datesIn 解析多种日期格式`() {
-        val days = HomeworkList.datesIn("发布于 2026-09-01 截止 2026/10/25 另 2026年10月26日")
-        assertEquals(3, days.size)
-        assertEquals(java.time.LocalDate.of(2026, 9, 1).toEpochDay(), days[0])
-        assertEquals(java.time.LocalDate.of(2026, 10, 25).toEpochDay(), days[1])
-        assertEquals(java.time.LocalDate.of(2026, 10, 26).toEpochDay(), days[2])
-        assertTrue(HomeworkList.datesIn("").isEmpty())
-    }
-
-    @Test
-    fun `groups 按开学日期过滤上学期作业（含已完成）`() {
-        val start = java.time.LocalDate.of(2026, 8, 31).toEpochDay()
-        val now = java.time.LocalDateTime.of(2026, 10, 23, 16, 0)
-            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-        // 同名课程：高数在课表里，但这条是上学期（2025-06-01）的旧作业，已完成
-        val oldDone = HomeworkItem("高等数学", "旧作业", "已完成", "", "", 0, "2025-06-01 已完成")
-        // 本学期新作业
-        val newPending = HomeworkItem("高等数学", "新作业", "未提交", "剩余 3 天", "", 1, "2026-10-20 发布")
-        val groups = HomeworkList.groups(
-            listOf(oldDone, newPending), now,
-            currentCourses = listOf("高等数学"),
-            semesterStartEpochDay = start
-        )
-        assertEquals(listOf(HomeworkBucket.PENDING, HomeworkBucket.OTHER), groups.map { it.bucket })
-        assertEquals("旧作业", groups[1].items[0].title)
-    }
-
-    @Test
-    fun `groups 无行内日期时按课表兜底`() {
-        val start = java.time.LocalDate.of(2026, 8, 31).toEpochDay()
-        val now = 1_700_000_000_000L
-        val a = item(course = "高等数学", leftTime = "剩余 2 天", raw = "r1")
-        val b = item(course = "某旧课", status = "已完成", leftTime = "", raw = "r2")
-        val groups = HomeworkList.groups(
-            listOf(a, b), now,
-            currentCourses = listOf("高等数学"),
-            semesterStartEpochDay = start
-        )
-        assertEquals(listOf(HomeworkBucket.PENDING, HomeworkBucket.OTHER), groups.map { it.bucket })
     }
 
     @Test
@@ -257,31 +193,26 @@ class HomeworkTest {
         assertNull(HomeworkList.decode("not json"))
     }
 
-    // ---------- M96：旧学期作业过滤 ----------
+    // ---------- M101：不再做学期过滤，学习通里所有课程的作业都显示 ----------
 
     @Test
-    fun `filterCurrentSemester 过滤旧日期且不在课表的作业`() {
-        val start = java.time.LocalDate.of(2026, 9, 7).toEpochDay()
-        val old = item(course = "上学期高数", leftTime = "", raw = "").copy(
-            rowText = "2025-12-20 发布 · 2026-01-10 23:59 截止"
+    fun `groups 课程分组包含传入的全部课程（往年课程也在）`() {
+        val now = 1_700_000_000_000L
+        val oldDone = HomeworkItem("数据结构", "第三章 特殊线性表", "已完成", "", "r-old", 0, "已完成")
+        val oldNoDeadline = HomeworkItem("数据结构", "实验三：表达式求值", "待批阅", "", "r-old2", 1, "")
+        val current = HomeworkItem(
+            "数字电子技术基础(2021)", "根据38译码器，分析功能", "未交", "剩余168小时5分", "r-cur", 2, ""
         )
-        val currentDated = item(course = "数字电路技术基础2021", leftTime = "", raw = "").copy(
-            rowText = "2026-10-28 发布 · 2026-11-10 23:59 截止"
+        val groups = HomeworkList.groups(listOf(oldDone, oldNoDeadline, current), now)
+        // M108：课程分组按课程名首字母（拼音）排序 → 数据结构(shuju) 在 数字电子技术基础(shuzi) 前
+        assertEquals(
+            listOf("数据结构", "数字电子技术基础(2021)"),
+            groups.filter { it.isCourse }.map { it.course }
         )
-        val noDate = item(course = "某门课", leftTime = "", raw = "").copy(rowText = "")
-        val kept = HomeworkList.filterCurrentSemester(
-            listOf(old, currentDated, noDate), start, listOf("高等数学")
-        )
-        assertEquals(listOf("数字电路技术基础2021", "某门课"), kept.map { it.course })
-    }
-
-    @Test
-    fun `filterCurrentSemester 课表内的课就算日期旧也保留`() {
-        val start = java.time.LocalDate.of(2026, 9, 7).toEpochDay()
-        val inTable = item(course = "高等数学", leftTime = "已过期", raw = "").copy(
-            rowText = "2025-11-01 发布"
-        )
-        val kept = HomeworkList.filterCurrentSemester(listOf(inTable), start, listOf("高等数学"))
-        assertEquals(1, kept.size)
+        // 状态分组里往年课程的已完成作业也在（待批阅算已完成）
+        val status = groups.filter { !it.isCourse }
+        assertEquals(3, status.sumOf { it.items.size })
+        assertEquals(2, status.first { it.bucket == HomeworkBucket.DONE }.items.size)
+        assertEquals(1, status.first { it.bucket == HomeworkBucket.PENDING }.items.size)
     }
 }

@@ -28,16 +28,20 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,9 +56,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
@@ -71,6 +78,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -78,6 +89,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,6 +101,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -96,12 +113,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import com.dndtimetable.data.HomeworkArchiveStore
 import com.dndtimetable.data.HomeworkCache
+import com.dndtimetable.data.HomeworkWorksCache
 import com.dndtimetable.di.AppGraph
+import com.dndtimetable.domain.ArchivedHomework
+import com.dndtimetable.domain.HomeworkArchiveState
 import com.dndtimetable.domain.HomeworkBucket
 import com.dndtimetable.domain.HomeworkGroup
 import com.dndtimetable.domain.HomeworkItem
 import com.dndtimetable.domain.HomeworkList
+import com.dndtimetable.domain.HomeworkWorksCacheCodec
 import com.dndtimetable.domain.PcCourse
 import com.dndtimetable.domain.PcHomeworkParser
 import com.dndtimetable.domain.PcWork
@@ -111,14 +133,12 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
+import kotlin.math.abs
 
 // ---------------- 学习通作业：纯电脑网页端（数据与作答全部走 PC 页面） ----------------
 //
@@ -657,8 +677,16 @@ private class PcHomeworkResult(
     val antispider: Boolean = false,
     val antispiderUrl: String = "",
     val error: String? = null,
-    /** 抓取中途触发反爬：items 只是部分课程的结果（M95：刷新时按「合并」处理，不把已有条目丢掉）。 */
-    val partial: Boolean = false
+    /** 只处理了部分课程（被限流或本轮请求配额用完）：刷新时与旧列表按课程合并，不丢已有条目。 */
+    val partial: Boolean = false,
+    /** 本轮实际处理到的课程名（合并时替换这些课程的旧数据，其它课程沿用旧列表）。 */
+    val processedCourses: Set<String> = emptySet(),
+    /** 本轮成功处理的课程 → 作业条数（M104：0 条 = 没作业，可自动归档；>0 = 有新作业，可自动恢复）。 */
+    val processedWorks: Map<String, Int> = emptyMap(),
+    /** 中途被反爬限流（partial 的一种）。 */
+    val limited: Boolean = false,
+    /** 本轮请求配额用完，剩余课程留到下一次刷新。 */
+    val capped: Boolean = false
 )
 
 /** 单门课的 enc 参数缓存（避免每次都打开课程页，减少请求触发反爬）。 */
@@ -675,11 +703,23 @@ private class PcWorksCacheEntry(val at: Long, val works: List<PcWork>)
 private class PcCourseWorks(
     val works: List<PcWork>,
     val antispider: Boolean = false,
-    val antispiderUrl: String = ""
+    val antispiderUrl: String = "",
+    /** 来自缓存（这轮没发请求，不占请求配额、不用等间隔）。 */
+    val fromCache: Boolean = false,
+    /** 这次「成功拿到了作业列表」（含 0 条）；false = 请求失败/页面异常，不能据此判断「这门课没作业」。 */
+    val ok: Boolean = true
 )
 
 private val pcEncCache = java.util.concurrent.ConcurrentHashMap<String, PcEncCacheEntry>()
+
+/**
+ * 作业列表缓存（M102/M103）：
+ * - [pcWorksCache]：key = `courseId|classId`（同一门课名可能对应多个班级/学期，必须用 id 区分，否则会互相覆盖、丢作业）；
+ * - [pcWorksCacheByName]：key = 课程名，只由「整表缓存预热」写入，作为重启后还没拿到课程 id 时的兜底；
+ *   同名课程（同一门课出现在多个班级）不使用名称兜底，必须各自联网抓，避免少抓。
+ */
 private val pcWorksCache = java.util.concurrent.ConcurrentHashMap<String, PcWorksCacheEntry>()
+private val pcWorksCacheByName = java.util.concurrent.ConcurrentHashMap<String, PcWorksCacheEntry>()
 private const val PC_ENC_TTL_MS = 6 * 3600_000L     // 课程 enc/workEnc：6 小时内复用（M95 全课程抓取后减少请求）
 private const val PC_WORKS_TTL_MS = 30 * 60_000L    // 作业列表：30 分钟内复用；抓取失败（反爬/网络）的课不入缓存，下次刷新会重试
                                                     // （提交后会主动清缓存，保证状态立刻刷新）
@@ -725,6 +765,105 @@ private fun persistPcEncCache() {
             o.put(k, org.json.JSONArray().put(v.cpi).put(v.courseEnc).put(v.workEnc).put(v.shellUrl).put(v.at))
         }
         sp.edit().putString("data", o.toString()).apply()
+    }
+}
+
+// ---------------- M102：作业请求节流（反爬主要靠「少发请求 + 别扎堆」） ----------------
+
+/** 自动刷新最小间隔：页面反复进出/左右滑动切页时不再每次都抓一遍。 */
+private const val HW_AUTO_REFRESH_MIN_MS = 10 * 60_000L
+
+/** 触发反爬（202）后的冷却时间：期间自动刷新一律不发请求，手动刷新可立即重试。 */
+private const val HW_ANTI_COOLDOWN_MS = 15 * 60_000L
+
+/** 每轮刷新「真正发请求」的课程上限：剩下的留到下一次刷新（旧列表照常显示，不丢数据）。 */
+private const val HW_MAX_NET_COURSES_PER_PASS = 10
+
+/** 同一轮里两门课之间的间隔（毫秒）：学习通对短时间内的连续请求非常敏感。 */
+private const val HW_NET_COURSE_GAP_MS = 1_800L
+
+private var hwAntiCooldownUntil = -1L   // -1 = 还没从磁盘读过
+
+private fun hwThrottlePrefs(): android.content.SharedPreferences? = runCatching {
+    AppGraph.appContext.getSharedPreferences("homework_throttle", android.content.Context.MODE_PRIVATE)
+}.getOrNull()
+
+private fun hwAntiCooldownRemainingMs(nowMs: Long): Long {
+    if (hwAntiCooldownUntil < 0L) {
+        hwAntiCooldownUntil = hwThrottlePrefs()?.getLong("anti_until", 0L) ?: 0L
+    }
+    return (hwAntiCooldownUntil - nowMs).coerceAtLeast(0L)
+}
+
+private fun hwSetAntiCooldown(untilMs: Long) {
+    hwAntiCooldownUntil = untilMs
+    hwThrottlePrefs()?.edit()?.putLong("anti_until", untilMs)?.apply()
+}
+
+private fun hwClearAntiCooldown() {
+    hwAntiCooldownUntil = 0L
+    hwThrottlePrefs()?.edit()?.remove("anti_until")?.apply()
+}
+
+// ---------------- M102：作业列表「按课程」缓存落盘（M102 用课程名，M103 起加课程 id 键） ----------------
+// 以前作业列表缓存只在内存里，App 每次重启都要把 27 门课重新抓一遍（每门 2 个请求），
+// 学习通很快就 202。落盘后重启也能复用，真正需要请求的课程再按配额分批抓。
+
+private var pcWorksCacheLoaded = false
+
+private fun ensurePcWorksCacheLoaded() {
+    if (pcWorksCacheLoaded) return
+    pcWorksCacheLoaded = true
+    runCatching {
+        val restored = HomeworkWorksCache.load(AppGraph.appContext, PC_WORKS_TTL_MS)
+        restored.forEach { (key, e) ->
+            val entry = PcWorksCacheEntry(e.at, e.works)
+            when {
+                key.startsWith("id:") -> pcWorksCache[key.removePrefix("id:")] = entry
+                key.startsWith("name:") -> pcWorksCacheByName[key.removePrefix("name:")] = entry
+                else -> pcWorksCacheByName[key] = entry   // M102 旧格式：key 直接是课程名
+            }
+        }
+        if (restored.isNotEmpty()) {
+            AppLog.a("作业PC 作业缓存恢复 ${pcWorksCache.size} 门（按 id）/ ${pcWorksCacheByName.size} 门（按课名）")
+        }
+    }
+}
+
+private fun persistPcWorksCache() {
+    runCatching {
+        val now = System.currentTimeMillis()
+        val snapshot = HashMap<String, HomeworkWorksCacheCodec.Entry>()
+        pcWorksCache.forEach { (key, e) ->
+            if (now - e.at <= PC_WORKS_TTL_MS) snapshot["id:$key"] = HomeworkWorksCacheCodec.Entry(e.at, e.works)
+        }
+        pcWorksCacheByName.forEach { (name, e) ->
+            if (now - e.at <= PC_WORKS_TTL_MS) snapshot["name:$name"] = HomeworkWorksCacheCodec.Entry(e.at, e.works)
+        }
+        HomeworkWorksCache.save(AppGraph.appContext, snapshot)
+    }
+}
+
+/**
+ * 用上次的整表缓存预热「按课名」作业缓存（M102）：列表缓存里的条目按课程名归组塞进去，
+ * 30 分钟内重启 App 就完全不用再请求各门课的作业列表，只发 1 个课程列表请求。
+ * M103：只当作名称兜底；同名多班级的课程不使用它（必须分别抓，否则会少作业）。
+ */
+private fun seedWorksCacheFromItems(items: List<HomeworkItem>, fetchedAtMs: Long) {
+    if (fetchedAtMs <= 0L) return
+    val now = System.currentTimeMillis()
+    if (now - fetchedAtMs > PC_WORKS_TTL_MS) return
+    var n = 0
+    items.groupBy { it.course.trim() }.forEach { (course, list) ->
+        if (course.isBlank() || pcWorksCacheByName.containsKey(course)) return@forEach
+        pcWorksCacheByName[course] = PcWorksCacheEntry(
+            fetchedAtMs,
+            list.map { i -> PcWork(i.title, i.status, i.leftTime, i.raw, i.rowText) }
+        )
+        n++
+    }
+    if (n > 0) {
+        AppLog.a("作业PC 作业缓存预热 $n 门（用 ${((now - fetchedAtMs) / 60_000).coerceAtLeast(0)} 分钟前的列表）")
     }
 }
 
@@ -816,8 +955,13 @@ private suspend fun pcHttpPost(
 }
 
 /** 拉取电脑版全部作业：课程列表 → 每门课的课程主页（cpi/workEnc）→ 作业列表片段。 */
-private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult = withContext(Dispatchers.IO) {
-    ensurePcEncCacheLoaded()   // M95：先从磁盘恢复课程参数缓存，减少每门课的页面请求
+private suspend fun fetchPcHomework(
+    courseNames: List<String>,
+    archivedCourses: Set<String> = emptySet(),
+    autoArchivedCourses: Map<String, Long> = emptyMap()
+): PcHomeworkResult = withContext(Dispatchers.IO) {
+    ensurePcEncCacheLoaded()     // M95：先从磁盘恢复课程参数缓存，减少每门课的页面请求
+    ensurePcWorksCacheLoaded()   // M102：作业列表缓存也落盘了，重启后命中的课程不用再请求
     var courses: List<PcCourse> = emptyList()
     var loginSeen = false
     var antiSeen: PcHttpResult? = null
@@ -891,7 +1035,9 @@ private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult
             error = if (loginSeen) null else (lastError ?: "课程列表请求失败")
         )
     }
-    // 只抓「课表里有的课」+ 少量其它课，避免几十门历史课程把首屏拖到几十秒
+    // M102：不再并发抢请求。排序规则：课表匹配的课优先（首屏内容最先出），其余课程按缓存最旧优先；
+    // 然后串行抓，缓存命中的课不发请求也不等待；每轮最多真正请求 HW_MAX_NET_COURSES_PER_PASS 门，
+    // 剩下的用旧缓存兜底、留到下一次刷新（QPS 压低后学习通就不再 202）。
     val normalized = courseNames.map { HomeworkList.normalizeCourse(it) }.filter { it.isNotBlank() }
     fun matched(name: String): Boolean {
         val n = HomeworkList.normalizeCourse(name)
@@ -902,19 +1048,48 @@ private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult
             (t.length >= 4 && n.length >= 4 && (t.contains(n) || n.contains(t)))
         }
     }
-    // M95：不再按课名过滤。学习通网页端「我的作业」本身就只列本学期课程；课程列表里的其它课程
-    // 可能是「课表名和学习通课名对不上」的本学期课（如课表「数字电路逻辑设计」/ 学习通
-    // 「数字电路技术基础2021」），旧逻辑只抓「匹配到的课」，这类课的作业就会时有时无。
-    // 现在：课表匹配到的课排前面、并发抓（快）；其余课程紧接着串行抓（慢一点，尽量别触发反爬）。
-    // 全部抓完才返回；中途触发反爬就返回已抓到的部分（partial=true，刷新时与旧列表合并，不会消失）。
+    // M95：不再按课名过滤——学习通里所有课程的作业都要显示（课表名对不上的课也要抓）。
+    // 旧学期的课作业不会变，落盘缓存 30 分钟内直接复用；需要联网的课按「每轮 10 门」分批补。
+    // M103：已经归档的课程（整门课进了「已归档」）**不再联网抓**——只用现有缓存补上条目，
+    // 既不浪费请求，也不影响「已归档」里的「当前 N 项」和恢复课程后的列表。
+    // M106：自动归档（没作业）的课程默认也不抓，但每 7 天复查一次（复查到有作业会自动恢复显示）。
+    val manualArchived = archivedCourses.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+    val autoArchived = autoArchivedCourses.mapKeys { it.key.trim() }.filterKeys { it.isNotBlank() }.keys
+    val nowCheck = System.currentTimeMillis()
+    val autoDue = autoArchivedCourses.mapKeys { it.key.trim() }
+        .filterValues { nowCheck - it >= HomeworkArchiveState.AUTO_RECHECK_MS }.keys
+    fun skipCourse(name: String): Boolean {
+        val n = name.trim()
+        return n in manualArchived || (n in autoArchived && n !in autoDue)
+    }
+    // 学习通课程列表里可能有多条同名课程（同一门课的不同班级/学期），缓存/预热都按 id 优先区分
+    val nameCounts = courses.groupingBy { it.name.trim() }.eachCount()
+    fun uniqueName(name: String): Boolean = (nameCounts[name.trim()] ?: 0) <= 1
     val matchedCourses = courses.filter { matched(it.name) }
     val matchedKeys = matchedCourses.map { pcCourseKey(it) }.toSet()
-    val others = courses.filter { pcCourseKey(it) !in matchedKeys }
-    AppLog.a("作业PC 课程：全部 ${courses.size} 门（课表匹配 ${matchedCourses.size} 门，其余 ${others.size} 门）")
+    val nowAt = System.currentTimeMillis()
+    fun cacheAge(c: PcCourse): Long {
+        val e = pcWorksCache[pcCourseKey(c)] ?: pcWorksCacheByName[c.name.trim()]
+        return e?.let { nowAt - it.at } ?: Long.MAX_VALUE
+    }
+    val ordered = matchedCourses.sortedBy { cacheAge(it) } +
+        courses.filter { pcCourseKey(it) !in matchedKeys }.sortedBy { cacheAge(it) }
+    val archivedCoursesToFill = ordered.filter { skipCourse(it.name) }
+    val activeCourses = ordered.filter { !skipCourse(it.name) }
+    AppLog.a(
+        "作业PC 课程：全部 ${courses.size} 门（课表匹配 ${matchedCourses.size} 门，其余 ${courses.size - matchedCourses.size} 门，" +
+            "已归档跳过 ${archivedCoursesToFill.size} 门：手动 ${manualArchived.size} 个课名 / 自动 ${autoArchived.size} 个课名，" +
+            "7 天复查 ${autoDue.size} 门）"
+    )
     val out = ArrayList<HomeworkItem>()
     var seq = 0
     var partial = false
+    var limited = false
+    var capped = false
     var antiUrl = ""
+    var netCourses = 0
+    val processed = LinkedHashSet<String>()
+    val processedWorks = LinkedHashMap<String, Int>()
     fun addWorks(course: PcCourse, works: List<PcWork>) {
         for (w in works) {
             out += HomeworkItem(
@@ -928,65 +1103,86 @@ private suspend fun fetchPcHomework(courseNames: List<String>): PcHomeworkResult
             )
         }
     }
-    // 阶段 1：课表匹配到的课，并发 2（首屏内容尽快出）
-    matchedLoop@ for (chunk in matchedCourses.chunked(2)) {
-        val part = coroutineScope {
-            chunk.map { c -> async(Dispatchers.IO) { c to fetchCourseWorks(c) } }.awaitAll()
-        }
-        var hitAnti = false
-        for ((course, result) in part) {
-            if (result.antispider) {
-                hitAnti = true
-                antiUrl = result.antispiderUrl
-                continue
-            }
-            addWorks(course, result.works)
-        }
-        if (hitAnti) {
-            partial = true
-            break@matchedLoop
-        }
-        delay(150)
+    // 归档课程：只取现有缓存（内存/落盘都算），一个请求都不发
+    for (course in archivedCoursesToFill) {
+        val cached = pcWorksCache[pcCourseKey(course)]
+            ?: pcWorksCacheByName[course.name.trim()]?.takeIf { uniqueName(course.name) }
+        cached?.let { addWorks(course, it.works) }
     }
-    // 阶段 2：其余课程串行抓，间隔拉长（M95 真机实测：一段短时间打太多请求就会 202 反爬）；
-    // 阶段 1 被反爬打断时不再继续，等下次刷新重试（已抓到的课程结果会缓存，下次只重试没抓到的）。
-    if (!partial) {
-        for (course in others) {
-            val result = fetchCourseWorks(course)
-            if (result.antispider) {
-                partial = true
-                antiUrl = result.antispiderUrl
-                break
-            }
-            addWorks(course, result.works)
-            delay(1200)
+    for (course in activeCourses) {
+        if (netCourses >= HW_MAX_NET_COURSES_PER_PASS) {
+            capped = true
+            break
+        }
+        val result = fetchCourseWorks(course, allowNameFallback = uniqueName(course.name))
+        if (!result.fromCache) netCourses++
+        if (result.antispider) {
+            partial = true
+            limited = true
+            antiUrl = result.antispiderUrl
+            AppLog.w("dndtimetable", "作业PC 抓取中途触发人机验证（本轮已请求 $netCourses 门）")
+            break
+        }
+        if (!result.fromCache) delay(HW_NET_COURSE_GAP_MS)   // 请求之间强制拉开间隔，别扎堆
+        addWorks(course, result.works)
+        processed += course.name
+        if (result.ok) {
+            // 同名多班合并统计：任意一条有作业就算「有作业」，避免把有作业的课误自动归档
+            val old = processedWorks[course.name.trim()]
+            val count = result.works.size
+            processedWorks[course.name.trim()] = if (old == null) count else kotlin.math.max(old, count)
         }
     }
     val items = out.distinctBy { it.key }
-    if (partial) AppLog.w("dndtimetable", "作业PC 抓取中途触发人机验证：先返回已抓到 ${items.size} 项")
     AppLog.a(
-        "作业PC 列表：课程 ${matchedCourses.size + others.size} 门，作业 ${items.size} 项" +
-            if (partial) "（部分）" else ""
+        "作业PC 列表：处理 ${processed.size}/${activeCourses.size} 门（归档跳过 ${archivedCoursesToFill.size} 门，本轮请求 $netCourses 门），" +
+            "作业 ${items.size} 项" +
+            when {
+                limited -> "（限流中断）"
+                capped -> "（配额用完，余下下次补齐）"
+                else -> ""
+            }
     )
-    if (items.isEmpty() && partial) {
+    if (items.isEmpty() && limited) {
         // 一门都没抓到还遇到反爬：才走「安全验证」流程
         return@withContext PcHomeworkResult(
             antispider = true,
             antispiderUrl = antiUrl.ifBlank { "https://mooc1.chaoxing.com/antispiderShowVerify.ac" }
         )
     }
-    PcHomeworkResult(items = items, partial = partial)
+    PcHomeworkResult(
+        items = items,
+        partial = partial || capped,
+        processedCourses = processed,
+        processedWorks = processedWorks,
+        limited = limited,
+        capped = capped,
+        antispiderUrl = antiUrl
+    )
 }
 
 /**
  * 单门课：先打开课程入口页拿到 cpi + 课程级 enc，再打开老版课程主页取 `workEnc`，
  * 最后请求作业列表（新版接口需要 `stuenc(课程enc) + enc(workEnc)`）。
  * enc 与作业列表都做短时缓存，减少重复请求。
+ *
+ * M103：缓存主键改成 `courseId|classId`（课名相同的不同班级/学期不能互相覆盖）；
+ * [allowNameFallback] 只在「整表缓存预热」有同名唯一课程时生效。
  */
-private suspend fun fetchCourseWorks(course: PcCourse): PcCourseWorks {
+private suspend fun fetchCourseWorks(
+    course: PcCourse,
+    allowNameFallback: Boolean = false
+): PcCourseWorks {
     val key = pcCourseKey(course)
+    val nameKey = course.name.trim()
+    val now0 = System.currentTimeMillis()
     pcWorksCache[key]?.let {
-        if (System.currentTimeMillis() - it.at < PC_WORKS_TTL_MS) return PcCourseWorks(it.works)
+        if (now0 - it.at < PC_WORKS_TTL_MS) return PcCourseWorks(it.works, fromCache = true)
+    }
+    if (allowNameFallback) {
+        pcWorksCacheByName[nameKey]?.let {
+            if (now0 - it.at < PC_WORKS_TTL_MS) return PcCourseWorks(it.works, fromCache = true)
+        }
     }
     val now = System.currentTimeMillis()
     var encEntry = pcEncCache[key]?.takeIf { now - it.at < PC_ENC_TTL_MS }
@@ -998,15 +1194,15 @@ private suspend fun fetchCourseWorks(course: PcCourse): PcCourseWorks {
         if (cpi.isBlank() || courseEnc.isBlank()) {
             val entryUrl = "https://mooc1.chaoxing.com/visit/stucoursemiddle?courseid=" + course.courseId +
                 "&clazzid=" + course.classId + "&pageHeader=6&ismooc2=1"
-            val entry = pcHttpGet(entryUrl, referer = PC_COURSE_LIST_POST_URL) ?: return PcCourseWorks(emptyList())
+            val entry = pcHttpGet(entryUrl, referer = PC_COURSE_LIST_POST_URL) ?: return PcCourseWorks(emptyList(), ok = false)
             if (entry.antispider) return PcCourseWorks(emptyList(), true, entry.finalUrl)
-            if (PcHomeworkParser.isLoginPage(entry.body)) return PcCourseWorks(emptyList())
+            if (PcHomeworkParser.isLoginPage(entry.body)) return PcCourseWorks(emptyList(), ok = false)
             cpi = cpi.ifBlank { queryParam(entry.finalUrl, "cpi").orEmpty() }
             courseEnc = courseEnc.ifBlank { queryParam(entry.finalUrl, "enc").orEmpty() }
             shellUrl = entry.finalUrl
             shellBody = entry.body
         }
-        if (cpi.isBlank() || courseEnc.isBlank()) return PcCourseWorks(emptyList())
+        if (cpi.isBlank() || courseEnc.isBlank()) return PcCourseWorks(emptyList(), ok = false)
         // M95：入口页里通常已经带了 workEnc（隐藏域），这时就不再请求课程主页，少一个请求/课程
         var workEnc = extractWorkEnc(shellBody)
         if (workEnc.isNullOrBlank()) {
@@ -1031,7 +1227,7 @@ private suspend fun fetchCourseWorks(course: PcCourse): PcCourseWorks {
                 "enc=${if (courseEnc.isBlank()) "无" else "有"} " +
                 "workEnc=${if (workEnc.isNullOrBlank()) "无" else "有"}"
         )
-        if (workEnc.isNullOrBlank()) return PcCourseWorks(emptyList())
+        if (workEnc.isNullOrBlank()) return PcCourseWorks(emptyList(), ok = false)
         encEntry = PcEncCacheEntry(cpi, courseEnc, workEnc, shellUrl, now)
         pcEncCache[key] = encEntry
         persistPcEncCache()   // 落盘，App 重启后不用再逐门请求课程页（M95）
@@ -1056,10 +1252,11 @@ private suspend fun fetchCourseWorks(course: PcCourse): PcCourseWorks {
             val works = if (r.body.contains("work/task")) PcHomeworkParser.parseWorkList(r.body) else emptyList()
             AppLog.a("作业PC 作业列表 ${urlBrief(path)} -> ${r.code} 作业 ${works.size} 项")
             pcWorksCache[key] = PcWorksCacheEntry(System.currentTimeMillis(), works)
+            persistPcWorksCache()   // M102：落盘，App 重启后 30 分钟内不用再抓这门课
             return PcCourseWorks(works)
         }
     }
-    return PcCourseWorks(emptyList())
+    return PcCourseWorks(emptyList(), ok = false)
 }
 
 // ---------------- 详情页选文件：系统选择器（页面自己的 <input type=file> 用） ----------------
@@ -1298,10 +1495,9 @@ fun HomeworkScreen(
     // 作业页渲染层（M94 实验项）：默认软件层；开发者选项里可切硬件层
     val hwAccelWeb by vm.hwAccelWeb.collectAsState()
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     val courses by vm.courses.collectAsState()
-    val semester by vm.semester.collectAsState()
     val courseNames = remember(courses) { courses.map { it.name } }
-    val semesterStart = semester?.startEpochDay
 
     var items by remember { mutableStateOf<List<HomeworkItem>>(emptyList()) }
     var fetchedAt by remember { mutableStateOf(0L) }
@@ -1313,11 +1509,23 @@ fun HomeworkScreen(
     // 学习通反爬人机验证（antispiderShowVerify）：在页面里让用户完成验证后自动重试
     var verificationNeeded by remember { mutableStateOf(false) }
     var verificationUrl by remember { mutableStateOf("") }
+    // M102：被抓到限流（但还有旧数据）时不强占整屏，只在列表顶部给一条「去验证」提示
+    var verifyHint by remember { mutableStateOf(false) }
     var loadFailed by remember { mutableStateOf(false) }
     var webRef by remember { mutableStateOf<WebView?>(null) }
     var showLogoutDialog by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var expandedReady by remember { mutableStateOf(false) }
+    var historyOpen by remember { mutableStateOf(false) }
+    // M100：归档（整门课程 / 单条作业）——存 homework_archive，刷新/清缓存都不清，历史行可恢复
+    var archive by remember { mutableStateOf(HomeworkArchiveState()) }
+
+    /** 保存归档状态（M100：落盘 homework_archive；刷新/清缓存都不清）。 */
+    fun persistArchive(next: HomeworkArchiveState) {
+        archive = next
+        scope.launch(Dispatchers.IO) { HomeworkArchiveStore.save(context, next) }
+    }
+    val snackbarHostState = remember { SnackbarHostState() }
     var menuOpen by remember { mutableStateOf(false) }
     // 详情态：复用同一个 WebView 全屏展示学习通电脑版作答页
     var detailMode by remember { mutableStateOf(false) }
@@ -1443,8 +1651,26 @@ fun HomeworkScreen(
     }
 
     /** 拉取电脑版作业列表（PC 接口；失败区分「需要登录 / 需要人机验证 / 网络或页面异常」）。 */
-    fun refresh(notify: Boolean = false) {
+    fun refresh(notify: Boolean = false, force: Boolean = false) {
         if (refreshing) return
+        val nowWall = System.currentTimeMillis()
+        // M102 自动刷新节流：10 分钟内刚成功更新过就只显示缓存——左右滑切页/反复进出作业页很频繁，
+        // 以前每次进来都把全部课程重抓一遍，学习通很快就 202 反爬。
+        if (!notify && !force && items.isNotEmpty() && fetchedAt > 0 && nowWall - fetchedAt < HW_AUTO_REFRESH_MIN_MS) {
+            loading = false
+            AppLog.a("作业 跳过自动刷新（${((nowWall - fetchedAt) / 60_000).coerceAtLeast(0)} 分钟前刚更新）")
+            return
+        }
+        // M102 反爬冷却：自动刷新不硬打（手动刷新=用户明确要试，照常放行，撞到验证页再处理）。
+        if (!notify && !force) {
+            val coolLeft = hwAntiCooldownRemainingMs(nowWall)
+            if (coolLeft > 0) {
+                loading = false
+                loadFailed = false
+                AppLog.a("作业 反爬冷却中，跳过自动刷新（剩 ${coolLeft / 1000}s）")
+                return
+            }
+        }
         refreshing = true
         loading = true
         loadFailed = false
@@ -1452,36 +1678,99 @@ fun HomeworkScreen(
         scope.launch {
             // 取当前课表课程名（首次组合时课程可能还没加载完，这里直接读 StateFlow 最新值）
             val names = vm.courses.value.map { it.name }
-            val result = fetchPcHomework(names)
+            // M103/M104：手动归档的课程永不抓；自动归档（没作业）的课程默认也不抓，只按 24h 周期复查
+            val manualArchived = archive.courses.keys
+            val result = fetchPcHomework(names, manualArchived, archive.autoCourses)
             refreshing = false
             when {
                 result.items != null -> {
-                    // M95：抓取中途被反爬打断时只拿到一部分课程，和旧列表合并——否则刚出现的课
-                    // （如「课表名≠学习通课名」的课）会在刷新后消失。
+                    // M102：只处理了一部分课程时（反爬中断或本轮请求配额用完），按课程合并：
+                    // 这次处理到的课程用新数据，没处理到的沿用旧列表，绝不丢条目。
+                    // M103：归档课程不联网，条目不进 base 时用旧列表兜住（历史里「当前 N 项」不丢）。
                     val base = result.items
+                    val archivedCourseNames = archive.allArchivedCourseNames().map { it.trim() }.toSet()
                     val merged = if (result.partial) {
-                        (base + items).distinctBy { it.key }.sortedWith(compareBy({ it.seq }))
-                    } else base
-                    // M96：过滤掉「日期全部早于开学日−7 天且不在课表里」的旧学期作业（历史课程带出来的）
-                    val shown = HomeworkList.filterCurrentSemester(merged, semesterStart, courseNames)
+                        val kept = items.filter {
+                            it.course !in result.processedCourses && it.course.trim() !in archivedCourseNames
+                        }
+                        (base + kept).distinctBy { it.key }
+                    } else {
+                        val baseCourses = base.map { it.course.trim() }.toSet()
+                        val kept = items.filter {
+                            it.course.trim() in archivedCourseNames && it.course.trim() !in baseCourses
+                        }
+                        (base + kept).distinctBy { it.key }
+                    }
+                    // M101：不再按学期/是否在课表里筛选，学习通里所有课程的作业都显示；
+                    // 往年课程的作业由用户在列表里手动归档（右滑）后进「历史」。
+                    val shown = merged
                     items = shown
                     val now = DevClock.nowMs()
                     fetchedAt = now
+                    // M104/M106：没作业的课程自动进「已归档」（平时不联网，每 7 天复查一次）；
+                    // 复查到有作业 → 自动恢复显示；仍没作业 → 刷新确认时间（下一次 7 天后再查）。
+                    // 手动归档的课程不会被自动归档改写。
+                    val autoAt = System.currentTimeMillis()
+                    var nextArchive = archive
+                    var autoAdded = 0
+                    var autoRefreshed = 0
+                    var autoRestored = 0
+                    var keptCleared = 0
+                    result.processedWorks.forEach { (name, count) ->
+                        val key = name.trim()
+                        if (key.isBlank() || archive.isManualArchived(key)) return@forEach
+                        if (count > 0) {
+                            if (archive.isAutoArchived(key)) {
+                                nextArchive = nextArchive.restoreAutoCourse(key)
+                                autoRestored++
+                            }
+                            if (archive.isKept(key)) {
+                                nextArchive = nextArchive.unkeepCourse(key)   // 有作业了：恢复成正常课程
+                                keptCleared++
+                            }
+                        } else if (archive.isKept(key)) {
+                            // M108：用户保留的空课程——继续显示在列表里，不再自动归档
+                        } else if (archive.isAutoArchived(key)) {
+                            nextArchive = nextArchive.archiveCourseAuto(key, autoAt)   // 复查仍没作业：重置 7 天计时
+                            autoRefreshed++
+                        } else {
+                            nextArchive = nextArchive.archiveCourseAuto(key, autoAt)
+                            autoAdded++
+                        }
+                    }
+                    if (autoAdded > 0 || autoRefreshed > 0 || autoRestored > 0 || keptCleared > 0) {
+                        persistArchive(nextArchive)
+                        AppLog.a(
+                            "作业 自动归档 ${autoAdded} 门无作业课程 / 复查仍无作业 ${autoRefreshed} 门 / " +
+                                "自动恢复 ${autoRestored} 门有新作业的课程 / 保留课程转正常 ${keptCleared} 门"
+                        )
+                    }
                     loading = false
                     loginNeeded = false
                     loadFailed = false
+                    if (!result.partial) {
+                        hwClearAntiCooldown()
+                        verifyHint = false
+                    } else if (result.limited) {
+                        // 被限流但还有旧数据：不抢整屏，只提示「去验证」，冷却期间自动刷新不再硬打
+                        hwSetAntiCooldown(System.currentTimeMillis() + HW_ANTI_COOLDOWN_MS)
+                        verifyHint = true
+                        verificationUrl = result.antispiderUrl.ifBlank {
+                            "https://mooc1.chaoxing.com/antispiderShowVerify.ac"
+                        }
+                    }
                     scope.launch(Dispatchers.IO) { HomeworkCache.save(context, shown, now) }
                     AppLog.a(
                         "作业 拉取成功 ${shown.size} 条" +
-                            if (result.partial) "（部分，已与旧列表合并）" else "" +
-                                if (shown.size != merged.size) "（过滤旧学期 ${merged.size - shown.size} 条）" else ""
+                            if (result.partial) "（部分 ${result.processedCourses.size} 门，已与旧列表合并）" else ""
                     )
                     if (manualRefresh) {
                         manualRefresh = false
                         val added = shown.size - base.size
                         toast(
                             when {
-                                result.partial -> "已刷新 ${shown.size} 项（部分课程被限流，稍后再刷新补齐）"
+                                result.limited -> "已刷新 ${shown.size} 项（部分课程被限流，稍后再刷新补齐）"
+                                result.capped -> "已刷新 ${shown.size} 项（其余课程分批补齐中）"
                                 added > 0 -> "已刷新 ${shown.size} 项（本次补 ${added} 项）"
                                 else -> "已刷新 ${shown.size} 项"
                             }
@@ -1512,7 +1801,8 @@ fun HomeworkScreen(
                         "https://mooc1.chaoxing.com/antispiderShowVerify.ac"
                     }
                     manualRefresh = false
-                    AppLog.a("作业 需要安全验证")
+                    hwSetAntiCooldown(System.currentTimeMillis() + HW_ANTI_COOLDOWN_MS)
+                    AppLog.a("作业 需要安全验证（自动刷新冷却 ${HW_ANTI_COOLDOWN_MS / 60_000} 分钟）")
                     openVerification()
                 }
                 else -> {
@@ -1537,6 +1827,10 @@ fun HomeworkScreen(
             CookieManager.getInstance().flush()
             handler.post {
                 HomeworkCache.clear(context)
+                pcWorksCache.clear()
+                pcWorksCacheByName.clear()
+                scope.launch(Dispatchers.IO) { HomeworkWorksCache.clear(context) }
+                hwClearAntiCooldown()
                 items = emptyList()
                 fetchedAt = 0L
                 loading = false
@@ -1563,7 +1857,7 @@ fun HomeworkScreen(
         if (!raw.startsWith("http") || !raw.contains("/work/")) {
             AppLog.w("dndtimetable", "作业 详情 URL 不可用（列表数据较旧）")
             toast("列表数据较旧，请刷新后重试")
-            refresh()
+            refresh(force = true)
             return
         }
         AppLog.a("作业 打开作答页 ${item.title.take(20)}")
@@ -1798,15 +2092,27 @@ fun HomeworkScreen(
     // 首次进入：先显示上次缓存（只认电脑版 URL 的缓存，旧的手机版缓存丢弃），再拉电脑版数据
     LaunchedEffect(Unit) {
         AppLog.a("作业 打开页面")
+        archive = withContext(Dispatchers.IO) { HomeworkArchiveStore.load(context) }
+        if (!archive.isEmpty) {
+            AppLog.a("作业 归档恢复：课程 ${archive.courses.size} 门 / 作业 ${archive.items.size} 条")
+        }
         val cached = withContext(Dispatchers.IO) { HomeworkCache.load(context) }
         cached?.let { (list, at) ->
             val pcOnly = list.filter { it.raw.contains("/work/") }
             if (pcOnly.isNotEmpty()) {
                 items = pcOnly
                 fetchedAt = at
+                // M102：把整表缓存按课程拆进「按课程」缓存，这样重启后只发 1 个课程列表请求，
+                // 不用再把每门课的作业列表重新请求一遍（那正是反爬的主要来源）。
+                withContext(Dispatchers.IO) {
+                    ensurePcWorksCacheLoaded()
+                    seedWorksCacheFromItems(pcOnly, at)
+                }
             }
         }
         loading = true
+        // 上次会话被限流、冷却还没过：进来就提示「去验证」（否则只能看到旧数据且不知道原因）
+        if (hwAntiCooldownRemainingMs(System.currentTimeMillis()) > 0L) verifyHint = true
         refresh()
     }
 
@@ -1865,17 +2171,106 @@ fun HomeworkScreen(
     }
 
     val nowMs = DevClock.nowMs()
-    // 每分钟重算一次分组即可（避免每次重组都扫列表）
-    val groups = remember(items, courseNames, semesterStart, nowMs / 60_000L) {
-        HomeworkList.groups(
-            HomeworkList.filterCurrentSemester(items, semesterStart, courseNames),
-            nowMs, courseNames, semesterStart
-        )
+    // M101：不做学期过滤，只按归档状态隐藏 → 分组（每分钟重算一次即可，避免每次重组都扫列表）
+    val visibleItems = remember(items, archive) { archive.filter(items) }
+    // M108：用户从「已归档」恢复出来、但本身没作业的课程 → 以「0 项」课程分组显示（否则恢复后看不到变化）
+    val keptEmptyCourses = remember(archive) {
+        archive.keptCourseNames().filter { !archive.isCourseArchived(it) }
     }
-    LaunchedEffect(groups, loading) {
+    val groups = remember(visibleItems, keptEmptyCourses, nowMs / 60_000L) {
+        HomeworkList.groups(visibleItems, nowMs, keptEmptyCourses)
+    }
+    // 首次进入自动展开「待提交」（没有待提交就不展开，避免一屏已完成）
+    LaunchedEffect(groups.size, items.isNotEmpty()) {
         if (!expandedReady && items.isNotEmpty()) {
             expandedReady = true
-            groups.firstOrNull()?.let { expanded = setOf(it.bucket.name) }
+            groups.firstOrNull { it.bucket == HomeworkBucket.PENDING }?.let { expanded = setOf(it.key) }
+            // 首次出数据时回到顶部（分组展开会让首屏从中间开始，连「作业」标题都被顶掉）
+            runCatching { listState.scrollToItem(0) }
+        }
+    }
+    val historyCourses = remember(archive) { archive.historyCourses() }
+    val historyItems = remember(archive) { archive.historyItems() }
+    val historyAutoCourses = remember(archive) { archive.autoCourses.keys }
+    val historyCounts = remember(historyCourses, items) {
+        historyCourses.associateWith { archive.courseItemCount(items, it) }
+    }
+
+    /**
+     * 归档/恢复后弹「撤销」提示（Snackbar Short = 4s，满足「至少 1s」）。
+     * M102：撤销改成「做一次反向操作」而不是回滚整个状态快照——排队中的旧提示即使晚点被点，
+     * 也只会把自己那一条反向恢复，不会把之后的新归档一起抹掉。
+     */
+    fun snackWithUndo(message: String, undo: () -> Unit) {
+        scope.launch {
+            val r = snackbarHostState.showSnackbar(message, actionLabel = "撤销", duration = SnackbarDuration.Short)
+            if (r == SnackbarResult.ActionPerformed) undo()
+        }
+    }
+
+    fun archiveCourse(name: String) {
+        if (name.isBlank()) return
+        persistArchive(archive.archiveCourse(name))
+        AppLog.a("作业 归档课程 ${name.take(20)}")
+        snackWithUndo("已归档课程「${name.take(12)}」") {
+            persistArchive(archive.restoreCourse(name))
+            AppLog.a("作业 撤销归档课程 ${name.take(20)}")
+        }
+    }
+
+    fun archiveHomework(item: HomeworkItem) {
+        if (item.title.isBlank()) return
+        persistArchive(archive.archiveItem(item))
+        AppLog.a("作业 归档作业 ${item.course.take(12)} / ${item.title.take(20)}")
+        snackWithUndo("已归档「${item.title.take(14)}」") {
+            persistArchive(archive.restoreItem(archive.archivedItemKey(item)))
+            AppLog.a("作业 撤销归档作业 ${item.title.take(20)}")
+        }
+    }
+
+    fun restoreCourse(name: String) {
+        val wasAuto = archive.isAutoArchived(name)
+        persistArchive(archive.restoreCourse(name))
+        AppLog.a("作业 恢复课程 ${name.take(20)}")
+        snackWithUndo("已恢复课程「${name.take(12)}」") {
+            persistArchive(
+                if (wasAuto) archive.revertManualizeToAuto(name) else archive.archiveCourse(name)
+            )
+            AppLog.a("作业 撤销恢复课程 ${name.take(20)}")
+        }
+    }
+
+    /**
+     * M107：自动归档的课程（没作业）右滑改成**手动归档**——之后不再抓取、也不再 7 天复查；
+     * 撤销则退回自动归档状态（重新按 7 天复查）。
+     */
+    fun manualizeAutoCourse(name: String) {
+        if (name.isBlank()) return
+        persistArchive(archive.archiveCourse(name))
+        AppLog.a("作业 自动归档转手动归档 ${name.take(20)}")
+        snackWithUndo("已改为手动归档「${name.take(12)}」") {
+            persistArchive(archive.revertManualizeToAuto(name))
+            AppLog.a("作业 撤销手动归档 ${name.take(20)}")
+        }
+    }
+
+    fun restoreHomework(a: ArchivedHomework) {
+        persistArchive(archive.restoreItem(a.key))
+        AppLog.a("作业 恢复作业 ${a.key.take(30)}")
+        snackWithUndo("已恢复「${a.title.take(14)}」") {
+            persistArchive(archive.archiveItem(a.course, a.title))
+            AppLog.a("作业 撤销恢复作业 ${a.key.take(30)}")
+        }
+    }
+
+    fun restoreAllArchived() {
+        if (archive.isEmpty) return
+        val before = archive
+        persistArchive(archive.clear())
+        AppLog.a("作业 恢复全部归档：课程 ${before.courses.size} 门 / 作业 ${before.items.size} 条")
+        snackWithUndo("已恢复全部归档") {
+            persistArchive(archive + before)
+            AppLog.a("作业 撤销恢复全部归档")
         }
     }
 
@@ -1915,6 +2310,9 @@ fun HomeworkScreen(
                     mainHandler.post {
                         // 提交后状态变化：清掉作业列表短时缓存，返回列表时立刻按新状态拉取（M93）
                         pcWorksCache.clear()
+                        pcWorksCacheByName.clear()
+                        scope.launch(Dispatchers.IO) { HomeworkWorksCache.clear(ctx) }
+                        fetchedAt = 0L
                         AppLog.a("作业 已提交，清理列表缓存")
                     }
                 }
@@ -2034,8 +2432,9 @@ fun HomeworkScreen(
                         return
                     }
                     verificationNeeded = false
+                    hwClearAntiCooldown()   // 验证通过了：清冷却，立刻重试（不等 15 分钟）
                     AppLog.a("作业 安全验证完成，稍后重试拉取")
-                    view.postDelayed({ refresh() }, 1500)
+                    view.postDelayed({ refresh(force = true) }, 1500)
                     return
                 }
                 if (url.contains("passport2.chaoxing.com") || url.contains("/login")) {
@@ -2116,7 +2515,7 @@ fun HomeworkScreen(
                 // 列表态：刚完成登录（从登录页回到 chaoxing 页面）→ 自动刷新电脑版数据
                 if (wasLogin) {
                     AppLog.a("作业 登录完成，刷新列表")
-                    refresh()
+                    refresh(force = true)
                 }
             }
 
@@ -2168,38 +2567,58 @@ fun HomeworkScreen(
     }
 
     val header: @Composable () -> Unit = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "作业",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton({ refresh(notify = true) }, Modifier.size(40.dp)) {
-                // 首屏加载 / 刷新 / 后台补抓期间都转，点下去能立刻确认
-                SpinningRefreshIcon(
-                    spinning = loading || refreshing,
-                    tint = MaterialTheme.colorScheme.primary
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "作业",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
                 )
-            }
-            Box {
-                IconButton({ menuOpen = true }, Modifier.size(40.dp)) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "更多")
+                IconButton({ refresh(notify = true) }, Modifier.size(40.dp)) {
+                    // 首屏加载 / 刷新 / 后台补抓期间都转，点下去能立刻确认
+                    SpinningRefreshIcon(
+                        spinning = loading || refreshing,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text(if (fetchedAt > 0) "更新于 ${formatTime(fetchedAt)}" else "尚未更新", fontSize = 12.sp) },
-                        enabled = false,
-                        onClick = {}
+                Box {
+                    IconButton({ menuOpen = true }, Modifier.size(40.dp)) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "更多")
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (fetchedAt > 0) "更新于 ${formatTime(fetchedAt)}" else "尚未更新", fontSize = 12.sp) },
+                            enabled = false,
+                            onClick = {}
+                        )
+                        DropdownMenuItem(
+                            text = { Text("用浏览器打开") },
+                            onClick = { menuOpen = false; openInBrowser() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("退出登录", color = MaterialTheme.colorScheme.error) },
+                            onClick = { menuOpen = false; showLogoutDialog = true }
+                        )
+                    }
+                }
+            }
+            // M102：被学习通限流时给一条轻提示（不强占整屏），点「去验证」再进人机验证页
+            if (verifyHint && !verificationNeeded && !loginNeeded) {
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "部分课程被学习通限流，数据可能不是最新",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f)
                     )
-                    DropdownMenuItem(
-                        text = { Text("用浏览器打开") },
-                        onClick = { menuOpen = false; openInBrowser() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("退出登录", color = MaterialTheme.colorScheme.error) },
-                        onClick = { menuOpen = false; showLogoutDialog = true }
-                    )
+                    TextButton({
+                        AppLog.a("作业 用户点击去验证")
+                        verificationNeeded = true
+                    }) { Text("去验证", fontSize = 13.sp) }
                 }
             }
         }
@@ -2251,7 +2670,8 @@ fun HomeworkScreen(
                 Text("安全验证", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 IconButton({
                     verificationNeeded = false
-                    refresh(notify = true)
+                    hwClearAntiCooldown()   // 用户手动重试：不等冷却
+                    refresh(notify = true, force = true)
                 }, Modifier.size(40.dp)) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "重试", tint = MaterialTheme.colorScheme.primary)
                 }
@@ -2278,12 +2698,32 @@ fun HomeworkScreen(
                     expanded = expanded,
                     loading = loading,
                     nowMs = nowMs,
+                    listState = listState,
+                    historyCourses = historyCourses,
+                    historyItems = historyItems,
+                    historyCounts = historyCounts,
+                    historyAutoCourses = historyAutoCourses,
+                    historyOpen = historyOpen,
                     onToggle = { toggleGroup(it) },
+                    onToggleHistory = { historyOpen = !historyOpen },
                     onRefresh = { refresh(notify = true) },
                     onOpenBrowser = { openInBrowser() },
-                    onOpenDetail = { openDetail(it) }
+                    onOpenDetail = { openDetail(it) },
+                    onArchiveCourse = { archiveCourse(it) },
+                    onArchiveItem = { archiveHomework(it) },
+                    onRestoreCourse = { restoreCourse(it) },
+                    onRestoreItem = { restoreHomework(it) },
+                    onManualizeAutoCourse = { manualizeAutoCourse(it) },
+                    onRestoreAll = { restoreAllArchived() }
                 )
             }
+            // 归档/恢复的提示（带「撤销」）：贴底但要避开悬浮底栏（列表底部预留 96dp）
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 104.dp)
+            )
             // 同一个 WebView 实例：列表态收成 1dp 仍保持 attach（0dp 在部分 ROM 不渲染）；登录/详情态全屏。
             // 详情加载中先隐藏，加载完再显示。
             AndroidView(
@@ -2400,8 +2840,8 @@ fun HomeworkScreen(
 }
 
 /**
- * 列表主体：分组标题单层吸顶——当前浏览到哪个分组，哪个分组的标题就固定在顶部；
- * 下一分组标题滚动到顶部时替换它。不自动展开，点击标题才展开/收起。
+ * 列表主体（M100）：状态分组（待提交/已完成/未完成）→ 课程分组（整门课，左滑归档）→ 历史（可恢复）。
+ * 分组标题单层吸顶——当前浏览到哪个分组，哪个分组的标题就固定在顶部；下一分组标题滚动到顶部时替换它。
  */
 @Composable
 private fun HomeworkListBody(
@@ -2410,13 +2850,27 @@ private fun HomeworkListBody(
     expanded: Set<String>,
     loading: Boolean,
     nowMs: Long,
+    listState: LazyListState,
+    historyCourses: List<String>,
+    historyItems: List<ArchivedHomework>,
+    historyCounts: Map<String, Int>,
+    historyAutoCourses: Set<String>,
+    historyOpen: Boolean,
     onToggle: (String) -> Unit,
+    onToggleHistory: () -> Unit,
     onRefresh: () -> Unit,
     onOpenBrowser: () -> Unit,
-    onOpenDetail: (HomeworkItem) -> Unit
+    onOpenDetail: (HomeworkItem) -> Unit,
+    onArchiveCourse: (String) -> Unit,
+    onArchiveItem: (HomeworkItem) -> Unit,
+    onRestoreCourse: (String) -> Unit,
+    onRestoreItem: (ArchivedHomework) -> Unit,
+    onManualizeAutoCourse: (String) -> Unit,
+    onRestoreAll: () -> Unit
 ) {
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp)
     ) {
         item(key = "header") { header() }
@@ -2438,15 +2892,27 @@ private fun HomeworkListBody(
             }
         } else {
             groups.forEach { group ->
-                val open = group.bucket.name in expanded
-                stickyHeader(key = "gh_${group.bucket.name}") {
-                    HomeworkGroupHeader(
-                        group = group,
-                        expanded = open,
-                        onToggle = { onToggle(group.bucket.name) }
-                    )
+                val open = group.key in expanded
+                stickyHeader(key = "gh_${group.key}") {
+                    if (group.isCourse) {
+                        // 课程行右滑 = 整门课归档（该课作业在状态分组里也一起消失，进「历史」）
+                        SwipeToArchive(onArchive = { onArchiveCourse(group.course) }) {
+                            HomeworkGroupHeader(
+                                group = group,
+                                expanded = open,
+                                onToggle = { onToggle(group.key) },
+                                hint = "右滑归档"
+                            )
+                        }
+                    } else {
+                        HomeworkGroupHeader(
+                            group = group,
+                            expanded = open,
+                            onToggle = { onToggle(group.key) }
+                        )
+                    }
                 }
-                item(key = "gc_${group.bucket.name}") {
+                item(key = "gc_${group.key}") {
                     AnimatedVisibility(
                         visible = open,
                         enter = expandVertically(animationSpec = tween(200)),
@@ -2456,8 +2922,75 @@ private fun HomeworkListBody(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(bottom = 4.dp)
                         ) {
-                            group.items.forEach { HomeworkRow(it, group.bucket, nowMs, onOpenDetail) }
+                            group.items.forEach { item ->
+                                key(item.key) {
+                                    if (group.bucket == HomeworkBucket.PENDING) {
+                                        // 待提交卡片右滑 = 只归档这一条作业
+                                        SwipeToArchive(onArchive = { onArchiveItem(item) }) {
+                                            HomeworkRow(item, nowMs, onOpenDetail)
+                                        }
+                                    } else {
+                                        HomeworkRow(item, nowMs, onOpenDetail)
+                                    }
+                                }
+                            }
                         }
+                    }
+                }
+            }
+        }
+        // 历史：归档的课程 + 归档的作业，点「恢复」回到上面的列表
+        item(key = "history_header") {
+            HistoryHeader(
+                count = historyCourses.size + historyItems.size,
+                expanded = historyOpen,
+                onToggle = onToggleHistory,
+                onRestoreAll = onRestoreAll
+            )
+        }
+        item(key = "history_content") {
+            AnimatedVisibility(
+                visible = historyOpen,
+                enter = expandVertically(animationSpec = tween(200)),
+                exit = shrinkVertically(animationSpec = tween(160))
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                ) {
+                    if (historyCourses.isEmpty() && historyItems.isEmpty()) {
+                        Text("暂无归档", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    historyCourses.forEach { course ->
+                        val n = historyCounts[course] ?: 0
+                        val auto = course in historyAutoCourses
+                        val row: @Composable () -> Unit = {
+                            HistoryRow(
+                                title = course,
+                                subtitle = when {
+                                    auto -> "自动归档 · 没作业（7天查一次，右滑不再查）"
+                                    n > 0 -> "课程 · 当前 $n 项"
+                                    else -> "课程 · 手动归档（暂无作业）"
+                                },
+                                onRestore = { onRestoreCourse(course) }
+                            )
+                        }
+                        if (auto) {
+                            // M107：自动归档的课程再右滑 = 改成手动归档（之后不再抓取，也不复查）
+                            SwipeToArchive(onArchive = { onManualizeAutoCourse(course) }, label = "手动归档") { row() }
+                        } else {
+                            row()
+                        }
+                    }
+                    historyItems.forEach { a ->
+                        HistoryRow(
+                            title = a.title.ifBlank { "（未命名作业）" },
+                            subtitle = listOfNotNull(
+                                a.course.takeIf { it.isNotBlank() },
+                                "已归档作业"
+                            ).joinToString(" · "),
+                            onRestore = { onRestoreItem(a) }
+                        )
                     }
                 }
             }
@@ -2467,7 +3000,12 @@ private fun HomeworkListBody(
 
 /** 分组栏：标题在左，数量与展开指示（› 旋转）在右；作为吸附头时铺满整行背景。 */
 @Composable
-private fun HomeworkGroupHeader(group: HomeworkGroup, expanded: Boolean, onToggle: () -> Unit) {
+private fun HomeworkGroupHeader(
+    group: HomeworkGroup,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    hint: String = ""
+) {
     val rotation by animateFloatAsState(if (expanded) 90f else 0f, label = "groupChevron")
     Row(
         Modifier.fillMaxWidth()
@@ -2476,20 +3014,202 @@ private fun HomeworkGroupHeader(group: HomeworkGroup, expanded: Boolean, onToggl
             .padding(horizontal = 2.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(group.bucket.title, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            group.title,
+            Modifier.weight(1f),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (hint.isNotBlank()) {
+            Text(hint, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
+            Spacer(Modifier.size(6.dp))
+        }
         Text("${group.items.size} 项", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.size(6.dp))
         Text("›", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.rotate(rotation))
     }
 }
 
+/**
+ * M102：右滑归档容器——只有「明确横向拖够距离」才归档，竖着上下滑永远不会误触发。
+ *
+ * 与上一版（M3 SwipeToDismissBox）的区别：
+ * - 不看速度：快速上/下滚动时手指带一点点横向速度，M3 会按 fling 直接判成「已滑走」，
+ *   这就是「上下滑误归档」的根源；这里只认**位移**（横向拖过行宽 38% 松手才归档）；
+ * - 先判方向：横向位移没超过 touchSlop 前不接管；一旦竖向位移更大就直接放弃，把事件留给列表滚动；
+ * - 左滑不接管（左滑是翻页手势）。
+ */
 @Composable
-private fun HomeworkRow(
-    item: HomeworkItem,
-    bucket: HomeworkBucket,
-    nowMs: Long,
-    onOpen: (HomeworkItem) -> Unit
+private fun SwipeToArchive(
+    onArchive: () -> Unit,
+    label: String = "归档",
+    content: @Composable () -> Unit
 ) {
+    var rowWidthPx by remember { mutableIntStateOf(0) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var settleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val settleScope = rememberCoroutineScope()
+    val thresholdPx = rowWidthPx * 0.38f
+
+    Box(Modifier.fillMaxWidth().onSizeChanged { rowWidthPx = it.width }) {
+        // 左端「归档」药丸：随右滑距离渐显（只在拖动时出现，静止时完全不占视觉）
+        Row(
+            Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 18.dp)
+                .graphicsLayer {
+                    val p = if (thresholdPx > 0f) (offsetX / thresholdPx).coerceIn(0f, 1f) else 0f
+                    alpha = p
+                    translationX = -(1f - p) * 20.dp.toPx()
+                }
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.errorContainer)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Rounded.Archive,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(17.dp)
+            )
+            Spacer(Modifier.size(6.dp))
+            Text(
+                label,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .graphicsLayer { translationX = offsetX }
+                .pointerInput(rowWidthPx) {
+                    if (rowWidthPx <= 0) return@pointerInput
+                    val threshold = rowWidthPx * 0.38f
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var dx = 0f
+                        var dy = 0f
+                        var claimed = false
+                        var abandoned = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val delta = change.positionChangeIgnoreConsumed()
+                            dx += delta.x
+                            dy += delta.y
+                            if (!claimed) {
+                                // 竖向优先：先竖起来就交还列表滚动（上下滑不可能是归档）
+                                if (abs(dy) > touchSlop && abs(dy) >= abs(dx)) {
+                                    abandoned = true
+                                    break
+                                }
+                                if (abs(dx) > touchSlop) {
+                                    // 横向够明显、且明显比竖向大才接管；左滑交给翻页手势
+                                    if (dx > 0f && abs(dx) > abs(dy) * 1.5f) {
+                                        claimed = true
+                                    } else {
+                                        abandoned = true
+                                        break
+                                    }
+                                }
+                            } else {
+                                change.consume()
+                                offsetX = (offsetX + delta.x).coerceIn(0f, rowWidthPx.toFloat())
+                            }
+                        }
+                        if (claimed && offsetX >= threshold) {
+                            offsetX = 0f   // 这一行马上消失，先把位移归零，避免下一项继承
+                            onArchive()
+                        } else if (claimed) {
+                            settleJob?.cancel()
+                            settleJob = settleScope.launch {
+                                androidx.compose.animation.core.animate(
+                                    offsetX,
+                                    0f,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                ) { v, _ ->
+                                    offsetX = v
+                                }
+                            }
+                        } else if (abandoned) {
+                            offsetX = 0f
+                        }
+                    }
+                }
+        ) {
+            content()
+        }
+    }
+}
+
+/** 历史栏（最后一行）：点开看归档的课程/作业，可逐条恢复；有归档时右侧给「全部恢复」。 */
+@Composable
+private fun HistoryHeader(count: Int, expanded: Boolean, onToggle: () -> Unit, onRestoreAll: () -> Unit) {
+    val rotation by animateFloatAsState(if (expanded) 90f else 0f, label = "historyChevron")
+    Row(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable { onToggle() }
+            .padding(horizontal = 2.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("已归档", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.weight(1f))
+        if (count > 0) {
+            Text(
+                "全部恢复",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onRestoreAll() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+            Spacer(Modifier.size(4.dp))
+        }
+        Text("$count 项", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.size(6.dp))
+        Text("›", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.rotate(rotation))
+    }
+}
+
+/** 历史条目：标题 + 说明 + 「恢复」。 */
+@Composable
+private fun HistoryRow(title: String, subtitle: String, onRestore: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (subtitle.isNotBlank()) {
+                    Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            TextButton(onRestore) { Text("恢复", fontSize = 13.sp) }
+        }
+    }
+}
+
+@Composable
+private fun HomeworkRow(item: HomeworkItem, nowMs: Long, onOpen: (HomeworkItem) -> Unit) {
+    val rem = HomeworkList.remainingMinutes(item.leftTime, nowMs)
+    val badge: Pair<String, Color>? = when {
+        !item.finished && rem != null && rem < 0 -> "已截止" to MaterialTheme.colorScheme.onSurfaceVariant
+        !item.finished -> "未交" to MaterialTheme.colorScheme.primary
+        else -> null
+    }
     Card(
         Modifier.fillMaxWidth().clickable { onOpen(item) },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
@@ -2503,11 +3223,8 @@ private fun HomeworkRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                when (bucket) {
-                    HomeworkBucket.URGENT -> Text("即将截止", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
-                    HomeworkBucket.PENDING -> Text("未交", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                    HomeworkBucket.EXPIRED -> Text("已截止", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    else -> Unit
+                if (badge != null) {
+                    Text(badge.first, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = badge.second)
                 }
             }
             val sub = listOfNotNull(
@@ -2522,8 +3239,7 @@ private fun HomeworkRow(
                 Text(
                     if (due != null) "${item.leftTime} · 截止 $due" else item.leftTime,
                     fontSize = 12.sp,
-                    color = if (bucket == HomeworkBucket.URGENT) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

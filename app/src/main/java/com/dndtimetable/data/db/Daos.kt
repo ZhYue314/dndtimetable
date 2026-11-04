@@ -10,9 +10,6 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface CourseDao {
-    @Query("SELECT * FROM course WHERE scheduleId = :sid AND enabled = 1 ORDER BY weekday, startPeriod")
-    fun enabledCourses(sid: Long): Flow<List<Course>>
-
     @Query("SELECT * FROM course WHERE scheduleId = :sid ORDER BY weekday, startPeriod")
     fun allCourses(sid: Long): Flow<List<Course>>
 

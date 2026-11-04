@@ -1,5 +1,6 @@
 package com.dndtimetable.scheduling
 
+import com.dndtimetable.system.SilentExecutor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -15,13 +16,29 @@ class ScheduleHelperTest {
 
     @Test
     fun `一次重排内通知key互不冲突`() {
-        val keys = (0 until 32).map { ScheduleHelper.nextNoticeKey() }
-        assertEquals(32, keys.toSet().size)
+        val keys = (0 until 64).map { ScheduleHelper.nextNoticeKey() }
+        assertEquals(64, keys.toSet().size)
     }
 
     @Test
-    fun `key始终落在0到31槽位内`() {
-        repeat(64) { assertTrue(ScheduleHelper.nextNoticeKey() in 0..31) }
+    fun `key始终落在0到63槽位内`() {
+        repeat(128) { assertTrue(ScheduleHelper.nextNoticeKey() in 0..63) }
+    }
+
+    @Test
+    fun `未完成还原记录的补做条件`() {
+        val now = 1_000_000L
+        // 有记录、未过期、无会话 → 应补还原
+        assertTrue(SilentExecutor.shouldHealPendingEnd(now - 60_000, now, sessionTs = null))
+        // 墓碑属于旧会话（sessionTs <= journalTs）→ 仍应补还原（同日旧快照不算新会话接管）
+        assertTrue(SilentExecutor.shouldHealPendingEnd(now - 60_000, now, sessionTs = now - 120_000))
+        // 新会话在墓碑之后开始（sessionTs > journalTs）→ 交给新会话，不补
+        assertFalse(SilentExecutor.shouldHealPendingEnd(now - 60_000, now, sessionTs = now - 30_000))
+        // 无记录
+        assertFalse(SilentExecutor.shouldHealPendingEnd(0L, now, sessionTs = null))
+        // 超过 24h 窗口（或时钟回拨）→ 不补，避免很久以后误改用户手动设置
+        assertFalse(SilentExecutor.shouldHealPendingEnd(now - 25 * 60 * 60 * 1000L, now, sessionTs = null))
+        assertFalse(SilentExecutor.shouldHealPendingEnd(now + 60_000, now, sessionTs = null))
     }
 
     @Test

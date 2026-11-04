@@ -84,6 +84,7 @@ import com.dndtimetable.data.prefs.Period
 import com.dndtimetable.data.prefs.PeriodTable
 import com.dndtimetable.data.prefs.DndConfig
 import com.dndtimetable.data.prefs.DndConfigCode
+import com.dndtimetable.domain.DemoNames
 import com.dndtimetable.domain.ScheduleEngine
 import com.dndtimetable.domain.courseTimeText
 import com.dndtimetable.importx.XlsxImporter
@@ -118,6 +119,7 @@ fun CourseGridScreen(
     val dndRules by vm.dndRules.collectAsState()
     val specials by vm.specials.collectAsState()
     val weekendDnd by vm.weekendDnd.collectAsState()
+    val demoNames by vm.demoNames.collectAsState()
     val context = LocalContext.current
     var importMsg by remember { mutableStateOf<String?>(null) }
     var showAddMenu by remember { mutableStateOf(false) }
@@ -316,6 +318,7 @@ fun CourseGridScreen(
                     selectedDate = dates?.getOrNull(col - 1)
                 },
                 modifier = weekSwipeMod,
+                demo = demoNames,
                 emptySel = emptySel, copied = clipboardCourse,
                 muted = mutedIds,
                 onCellTap = { dow, p -> emptySel = if (emptySel == dow to p) null else dow to p },
@@ -540,8 +543,15 @@ fun CourseGridScreen(
 
     selected?.let { c ->
         ModalBottomSheet(onDismissRequest = { selected = null }, sheetState = rememberModalBottomSheetState()) {
-            CourseDetailSheet(c, periods,
-                onEdit = { onEdit(c) },
+            CourseDetailSheet(c, periods, demo = demoNames,
+                // 演示模式下禁止进编辑页：编辑页显示/保存的是真实字段，避免把演示名或真实名写混
+                onEdit = {
+                    if (demoNames != null) {
+                        android.widget.Toast.makeText(context, "演示模式下不可编辑课程，请先在开发者选项中关闭演示模式", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        onEdit(c)
+                    }
+                },
                 onDelete = { deleting = c; selected = null },
                 onCopy = { clipboardCourse = c; selected = null },
                 onDnd = { dndTarget = c; dndDate = selectedDate; selected = null })
@@ -552,6 +562,7 @@ fun CourseGridScreen(
     dndTarget?.let { c ->
         CourseDndDialog(
             vm, c, semester, periods, dndDate,
+            demo = demoNames,
             onClose = { dndTarget = null }
         )
     }
@@ -563,6 +574,7 @@ fun CourseGridScreen(
         PasteCourseDialog(
             src = pasteSrc, weekday = pa.first, startPeriod = pa.second,
             curWeek = week, maxPeriod = periods.size, totalWeeks = semester?.totalWeeks ?: 0,
+            demo = demoNames,
             onDismiss = { pasteAt = null },
             onPaste = { sw, ew, wt ->
                 val end = (pa.second + (pasteSrc.endPeriod - pasteSrc.startPeriod)).coerceAtMost(periods.size)
@@ -576,6 +588,7 @@ fun CourseGridScreen(
     deleting?.let { c ->
         DeleteCourseDialog(
             src = c, curWeek = week, totalWeeks = semester?.totalWeeks ?: 0,
+            demo = demoNames,
             onDismiss = { deleting = null },
             onDelete = { rest ->
                 when {
@@ -654,6 +667,8 @@ fun WeekGridBody(
     modifier: Modifier = Modifier,
     emptySel: Pair<Int, Int>? = null,
     copied: Course? = null,
+    /** 演示模式名称映射（null=关闭）：格子里显示的课程名/地点/教师换成演示名，真实对象仍用于点击/编辑。 */
+    demo: DemoNames? = null,
     muted: Set<Long> = emptySet(),
     onCellTap: (Int, Int) -> Unit = { _, _ -> },
     onAddAt: (Int, Int) -> Unit = { _, _ -> },
@@ -716,11 +731,14 @@ fun WeekGridBody(
                 val col = wd - 1
                 val rowIdx = c.startPeriod - 1
                 val span = c.endPeriod - c.startPeriod + 1
-                val locText = c.location?.trim()?.substringBefore(' ')
+                // 演示模式：格子里的文字换成演示名（地点去掉空格后半段的老规则对「演示地点N」无影响）
+                val shownName = demo?.courseName(c.name) ?: c.name
+                val shownTeacher = demo?.teacher(c.teacher)
+                val locText = (demo?.location(c.location) ?: c.location)?.trim()?.substringBefore(' ')
                 val metaItems = listOfNotNull(
                     if (c.id in muted) "不静音" else null,
                     locText,
-                    c.teacher?.trim()?.takeIf { it.isNotEmpty() }
+                    shownTeacher?.trim()?.takeIf { it.isNotEmpty() }
                 )
                 val nameLineH = nameSize.value * fontScale * 1.3f   // 与下方 lineHeight 同系数的 dp 行高
                 val metaLineH = locSize.value * fontScale * 1.4f
@@ -742,7 +760,7 @@ fun WeekGridBody(
                 ) {
                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
                         Text(
-                            c.name, fontSize = nameSize, color = Color.White, fontWeight = FontWeight.SemiBold,
+                            shownName, fontSize = nameSize, color = Color.White, fontWeight = FontWeight.SemiBold,
                             lineHeight = (nameSize.value * 1.3f).sp,
                             maxLines = nameLines,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
@@ -790,13 +808,18 @@ fun WeekGridBody(
 @Composable
 fun CourseDetailSheet(
     c: Course, periods: List<Period>,
+    demo: DemoNames? = null,
     onEdit: () -> Unit, onDelete: () -> Unit, onCopy: () -> Unit,
     onDnd: () -> Unit
 ) {
     val muted = c.dndPolicy == DndPolicy.OFF
+    // 演示模式：详情里显示的课名/教师/地点换成演示值（回调仍用真实对象，编辑/删除不受影响）
+    val shownName = demo?.courseName(c.name) ?: c.name
+    val shownTeacher = demo?.teacher(c.teacher)
+    val shownLocation = demo?.location(c.location)
     Column(Modifier.fillMaxWidth().padding(24.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(c.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text(shownName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             TextButton(onCopy) { Text("复制") }
             TextButton(onDelete) { Text("删除", color = MaterialTheme.colorScheme.error) }
             TextButton(onEdit) { Text("编辑") }
@@ -804,8 +827,8 @@ fun CourseDetailSheet(
         HorizontalDivider()
         InfoRow(Icons.Rounded.DateRange, "第${c.startWeek}~${c.endWeek}周 · ${weekTypeNames[c.weekType]}")
         InfoRow(Icons.Rounded.NotificationsActive, "第${c.startPeriod}~${c.endPeriod}节  ${courseTimeText(c, periods)}")
-        c.teacher?.let { InfoRow(Icons.Rounded.Person, it) }
-        c.location?.let { InfoRow(Icons.Rounded.Place, it) }
+        shownTeacher?.let { InfoRow(Icons.Rounded.Person, it) }
+        shownLocation?.let { InfoRow(Icons.Rounded.Place, it) }
         HorizontalDivider()
         // 单门课免打扰设置：整体策略 + 本节课/本周课/本学期课三级开关
         Row(Modifier.fillMaxWidth().clickable { onDnd() }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {

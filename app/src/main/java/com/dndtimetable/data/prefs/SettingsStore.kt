@@ -237,6 +237,7 @@ class SettingsStore(private val context: Context) {
             "active_schedule_id" to "活动课表id",
             "dev_enabled" to "开发者模式",
             "dev_offset_min" to "模拟时间偏移(分钟)",
+            "demo_mode" to "演示模式",
             "guide_seen" to "新手引导已看",
             "force_zero_volume" to "兼容模式·强制降音量",
             "hw_accel_web" to "作业页硬件加速（实验）",
@@ -273,6 +274,7 @@ class SettingsStore(private val context: Context) {
         private val ACTIVE_SCHEDULE = longPreferencesKey("active_schedule_id")
         private val DEV_ENABLED = booleanPreferencesKey("dev_enabled")
         private val DEV_OFFSET = intPreferencesKey("dev_offset_min")
+        private val DEMO_MODE = booleanPreferencesKey("demo_mode")
         private val GUIDE_SEEN = booleanPreferencesKey("guide_seen")
         private val FORCE_ZERO_VOLUME = booleanPreferencesKey("force_zero_volume")
     private val HW_ACCEL_WEB = booleanPreferencesKey("hw_accel_web")
@@ -341,8 +343,14 @@ class SettingsStore(private val context: Context) {
     val devEnabled: Flow<Boolean> = context.dataStore.data.map { it[DEV_ENABLED] ?: false }.distinctUntilChanged()
     /** 模拟时间偏移（分钟，可负）。 */
     val devOffsetMin: Flow<Int> = context.dataStore.data.map { (it[DEV_OFFSET] ?: 0).coerceIn(-10080, 10080) }.distinctUntilChanged()
+    /**
+     * 演示模式（开发者选项）：课程/教师/地点/作业名在**显示层**换成「演示课程N / 教师N / 演示地点N / 作业N」，
+     * 用于截图/录屏；真实数据与写库逻辑不受影响。关闭开发者模式时一并关闭（见 MainViewModel.setDevEnabled）。
+     */
+    val demoMode: Flow<Boolean> = context.dataStore.data.map { it[DEMO_MODE] ?: false }.distinctUntilChanged()
     suspend fun setDevEnabled(b: Boolean) { edit { it[DEV_ENABLED] = b } }
     suspend fun setDevOffsetMin(v: Int) { edit { it[DEV_OFFSET] = v.coerceIn(-10080, 10080) } }
+    suspend fun setDemoMode(b: Boolean) { edit { it[DEMO_MODE] = b } }
     /**
      * 节次表按课表独立：`periods_<课表id>` 存覆盖值，没存过的课表回退到全局默认（老数据兼容）。
      * 全局默认只在备份恢复时写入；平时的读写都走 [periodsFor] / [setPeriodsFor]。

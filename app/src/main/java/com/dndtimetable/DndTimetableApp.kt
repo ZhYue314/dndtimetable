@@ -38,16 +38,23 @@ class DndTimetableApp : Application() {
         val audio = getSystemService(AudioManager::class.java)
         audio.registerAudioDeviceCallback(object : AudioDeviceCallback() {
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                SilentExecutor.reapplyMediaMute(this@DndTimetableApp)
+                // 回调在主线程：内部含 SharedPreferences 读 + AudioManager binder，必须挪到 IO
+                CoroutineScope(Dispatchers.IO).launch {
+                    runCatching { SilentExecutor.reapplyMediaMute(this@DndTimetableApp) }
+                }
             }
 
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-                SilentExecutor.reapplyMediaMute(this@DndTimetableApp)
+                CoroutineScope(Dispatchers.IO).launch {
+                    runCatching { SilentExecutor.reapplyMediaMute(this@DndTimetableApp) }
+                }
             }
         }, Handler(Looper.getMainLooper()))
         // App 启动即自愈：① 上次下课没跑完导致媒体音量卡 0（孤儿归零）→ 还原课前音量；
-        // ② 上次下课没跑完导致全局 DND 策略残留成"仅放行媒体" → 据守卫原值还原
+        // ② 上次下课没跑完导致全局 DND 策略残留成"仅放行媒体" → 据守卫原值还原；
+        // ③ 上次 end() 还原途中被杀（有"待还原"记录）→ 按记录补还原，防长期静音/勿扰
         CoroutineScope(Dispatchers.IO).launch {
+            runCatching { SilentExecutor.healPendingEnd(this@DndTimetableApp) }
             runCatching { SilentExecutor.healOrphanZeroedVolume(this@DndTimetableApp) }
             runCatching { SilentExecutor.healOrphanDndPolicy(this@DndTimetableApp) }
         }

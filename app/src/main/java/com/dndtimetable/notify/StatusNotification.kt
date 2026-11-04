@@ -13,6 +13,7 @@ import com.dndtimetable.R
 import com.dndtimetable.data.prefs.PeriodTable
 import com.dndtimetable.di.AppGraph
 import com.dndtimetable.system.DevClock
+import com.dndtimetable.domain.DemoNames
 import com.dndtimetable.domain.ScheduleEngine
 import com.dndtimetable.scheduling.StatusSource
 import kotlinx.coroutines.flow.first
@@ -236,7 +237,9 @@ object StatusNotification {
             // 会话中媒体屏蔽可双向切换：生效中→「解除屏蔽媒体音」；已手动解除→「屏蔽媒体音」
             // （课中按音量键会被回弹以防误触，这里是有意解除/恢复的入口）
             showCard(context, title, text, currentMediaAction(context))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // 通知刷新失败不能静默：这是「该响没响/卡一直挂着」类反馈的第一现场
+            AppLog.e("dndtimetable", "状态通知刷新失败", e)
         }
     }
 
@@ -413,6 +416,8 @@ object StatusNotification {
             val courses = AppGraph.db.courseDao().allCoursesOnce(sid)
             val specials = AppGraph.db.specialDateDao().allOnce(sid)
             val periods = AppGraph.settings.getActivePeriods()
+            // 演示模式：开发者模拟通知里的课名/教室也用演示名（与 App 内编号一致）
+            val demo = if (AppGraph.settings.demoMode.first()) DemoNames.build(courses) else null
             val zone = ZoneId.systemDefault()
             val now = DevClock.now()
             val today = now.atZone(zone).toLocalDate()
@@ -423,8 +428,8 @@ object StatusNotification {
                     .sortedBy { it.startPeriod }
                     .firstOrNull { c -> d > 0 || dayStart + (periods.getOrNull(c.startPeriod - 1)?.startMin ?: 0) * 60_000L > now.toEpochMilli() }
                 if (found != null) {
-                    course = found.name
-                    room = found.location ?: "—"
+                    course = demo?.courseName(found.name) ?: found.name
+                    room = demo?.location(found.location) ?: found.location ?: "—"
                     val sm = periods.getOrNull(found.startPeriod - 1)?.startMin ?: 0
                     time = if (d == 0) PeriodTable.minuteToText(sm) else "${date.monthValue}.${date.dayOfMonth} ${PeriodTable.minuteToText(sm)}"
                     break

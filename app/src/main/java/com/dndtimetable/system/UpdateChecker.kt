@@ -120,6 +120,11 @@ object UpdateChecker {
             v.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 } to v.substringAfter('-', "")
         val (pa, sa) = parse(a)
         val (pb, sb) = parse(b)
+        // 规范 §1.11：同一 X.Y 下正式版（无后缀）压过测试版，即使测试版多出第三段
+        // （如 1.2 > 1.2.01-test；否则测试用户永远收不到该正式版，见 P1-19）。
+        if (sa.isEmpty() != sb.isEmpty() && pa.size >= 2 && pb.size >= 2 &&
+            pa[0] == pb[0] && pa[1] == pb[1]
+        ) return if (sa.isEmpty()) 1 else -1
         for (i in 0 until maxOf(pa.size, pb.size)) {
             val x = pa.getOrElse(i) { 0 }
             val y = pb.getOrElse(i) { 0 }

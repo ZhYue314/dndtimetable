@@ -4,6 +4,7 @@ import android.content.Context
 import com.dndtimetable.data.prefs.DndConfig
 import com.dndtimetable.di.AppGraph
 import com.dndtimetable.system.DevClock
+import com.dndtimetable.domain.DemoNames
 import com.dndtimetable.domain.Status
 import com.dndtimetable.domain.computeStatus
 import java.time.ZoneId
@@ -21,9 +22,19 @@ object StatusSource {
         val pre = AppGraph.settings.bufferPre.first()
         val post = AppGraph.settings.bufferPost.first()
         val lead = AppGraph.settings.noticeLeadMin.first()
-        return computeStatus(
+        // 演示模式：状态里的课名/地点换成演示名（通知与前台服务卡都读这里）。
+        // 刻意在 computeStatus **之后**替换：引擎照常用真实课程计算窗口/事件（去重依赖课程内容），
+        // 只改最终展示字段，不改变任何排程与静音语义。
+        val status = computeStatus(
             semester, courses, specials, periods, ZoneId.systemDefault(),
             DevClock.now(), pre, post, lead, rule, rules, AppGraph.settings.weekendDnd.first()
+        )
+        val demo = if (AppGraph.settings.demoMode.first()) DemoNames.build(courses) else null
+        if (demo == null) return status
+        return status.copy(
+            currentCourse = status.currentCourse?.let { demo.courseName(it) },
+            nextCourseName = status.nextCourseName?.let { demo.courseName(it) },
+            nextCourseRoom = demo.location(status.nextCourseRoom)
         )
     }
 

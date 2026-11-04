@@ -3,6 +3,7 @@ package com.dndtimetable.importx
 import android.content.Context
 import android.net.Uri
 import com.dndtimetable.data.db.Course
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.StringReader
 import java.nio.ByteBuffer
@@ -29,6 +30,11 @@ import org.xml.sax.InputSource
  */
 object XlsxImporter {
 
+    /** 用户文件上限：8MB 压缩包 / 单条目 16MB / 全部解压 48MB（防解压炸弹 OOM，外部 App 也能通过分享投递文件）。 */
+    private const val MAX_INPUT_BYTES = 8 * 1024 * 1024
+    private const val MAX_ENTRY_BYTES = 16 * 1024 * 1024
+    private const val MAX_TOTAL_UNCOMPRESSED = 48 * 1024 * 1024
+
     data class Result(
         val courses: List<Course>,
         val notes: List<String>,
@@ -38,7 +44,7 @@ object XlsxImporter {
     )
 
     suspend fun import(context: Context, uri: Uri, maxPeriod: Int, defaultWeeks: Int = 0): Result = withContext(Dispatchers.IO) {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readLimited(MAX_INPUT_BYTES) }
             ?: throw Exception("无法读取文件")
         when {
             XlsImporter.isXls(bytes) -> {   // 教务系统 .xls（BIFF8）
@@ -84,9 +90,12 @@ object XlsxImporter {
         val shared = mutableListOf<String>()
         val sheetXmls = mutableMapOf<String, String>()
         var e = zip.nextEntry
+        var totalUncompressed = 0
         while (e != null) {
             val name = e.name
-            val content = zip.readBytes().toString(Charsets.UTF_8)
+            val entryBytes = zip.readEntryLimited(MAX_ENTRY_BYTES, MAX_TOTAL_UNCOMPRESSED - totalUncompressed)
+            totalUncompressed += entryBytes.size
+            val content = entryBytes.toString(Charsets.UTF_8)
             when {
                 name.endsWith("sharedStrings.xml") -> shared.addAll(parseSharedStrings(content))
                 name.startsWith("xl/worksheets/") && name.endsWith(".xml") ->
@@ -139,6 +148,50 @@ object XlsxImporter {
             if (courses.isEmpty()) fallback else warnings,
             if (courses.isEmpty()) fallbackSuggest else suggest
         )
+    }
+
+    /** 读输入流并限制总字节数：超过上限直接报错，避免把超大文件整个读进内存。 */
+    private fun InputStream.readLimited(max: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var total = 0
+        var zeroReads = 0
+        while (true) {
+            val n = read(buf)
+            if (n < 0) break
+            if (n == 0) {
+                // 个别 ContentProvider 的流可能持续返回 0：计数兜底，避免死循环
+                if (++zeroReads > 16) throw IllegalArgumentException("读取文件失败（输入流无数据）")
+                continue
+            }
+            zeroReads = 0
+            total += n
+            if (total > max) throw IllegalArgumentException("文件过大（超过 ${max / 1024 / 1024}MB），请使用课表导出的文件")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    /** 读一个 ZIP 条目并限制单条/累计解压量（xlsx 是 ZIP，防解压炸弹）。 */
+    private fun ZipInputStream.readEntryLimited(maxEntry: Int, maxTotal: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var total = 0
+        var zeroReads = 0
+        while (true) {
+            val n = read(buf)
+            if (n < 0) break
+            if (n == 0) {
+                if (++zeroReads > 16) throw IllegalArgumentException("读取表格条目失败（输入流无数据）")
+                continue
+            }
+            zeroReads = 0
+            total += n
+            if (total > maxEntry) throw IllegalArgumentException("表格内容过大（单文件超过 ${maxEntry / 1024 / 1024}MB）")
+            if (total > maxTotal) throw IllegalArgumentException("表格解压后过大，已中止解析")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     /** 表头是否像「课表模板」（有节次/起止列 + 周次列）——只有像模板时才能按 A–G 列位兜底读取。 */

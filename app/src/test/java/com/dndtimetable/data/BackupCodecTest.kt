@@ -110,10 +110,32 @@ class BackupCodecTest {
     }
 
     @Test
+    fun rejectsOutOfRangeFields() {
+        val base = """{"app":"dndtimetable","version":1,"schedules":[{"id":1,"name":"x","startEpochDay":20000,"totalWeeks":20}],""" +
+            """"courses":[{"id":1,"scheduleId":1,"name":"高数","weekday":1,"startPeriod":1,"endPeriod":2,""" +
+            """"startWeek":1,"endWeek":%d,"weekType":"ALL","enabled":true,"dndPolicy":"INHERIT"}]}"""
+        // 周次越界：恢复后会把 LocalDate 扫描/周次计算推爆
+        val e = assertThrows(IllegalArgumentException::class.java) { BackupCodec.decode(base.format(99)) }
+        assertTrue(e.message!!.contains("周次"))
+        // 开学日期越界：恢复后首页状态计算抛异常 → 永久闪退，必须在写库前拒绝
+        val badDate = base.format(1).replace("\"startEpochDay\":20000", "\"startEpochDay\":${Long.MAX_VALUE}")
+        val e2 = assertThrows(IllegalArgumentException::class.java) { BackupCodec.decode(badDate) }
+        assertTrue(e2.message!!.contains("日期"))
+    }
+
+    @Test
     fun decodedCountsMatchBackup() {
         val decoded = BackupCodec.decode(BackupCodec.encode(sample()))
         assertEquals(2, decoded.courses.size)
         assertEquals(2, decoded.specials.size)
         assertEquals(1, decoded.rules.size)
+    }
+
+    @Test
+    fun acceptsLegalLargeWeekCount() {
+        // UI 对「总周数」只要求 >=1、无上限：61+ 周是合法用户数据，恢复时不能被拒
+        val snap = sample().copy(schedules = sample().schedules.map { it.copy(totalWeeks = 100) })
+        val decoded = BackupCodec.decode(BackupCodec.encode(snap))
+        assertEquals(100, decoded.schedules.first().totalWeeks)
     }
 }

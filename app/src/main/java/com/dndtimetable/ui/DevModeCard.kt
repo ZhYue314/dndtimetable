@@ -69,6 +69,7 @@ fun DevModeCard(vm: MainViewModel) {
     val offsetMin by vm.devOffsetMin.collectAsState()
     val forceZero by vm.forceZeroVolume.collectAsState()
     val hwAccel by vm.hwAccelWeb.collectAsState()
+    val demo by vm.demoMode.collectAsState()
     val context = LocalContext.current
     val fmt = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm:ss") }
     var tick by remember { mutableStateOf(0) }
@@ -160,6 +161,30 @@ fun DevModeCard(vm: MainViewModel) {
                         OutlinedButton({ vm.devShowBigBreak(); t("已模拟大课间（已解除静音）") }) { Text("大课间") }
                         OutlinedButton({ vm.devTestReminder(); t("已显示上课提醒") }) { Text("上课提醒") }
                         OutlinedButton({ vm.endSessionNow(); t("已结束会话并还原") }) { Text("结束会话") }
+                    }
+                }
+
+                // 演示模式：截图/录屏/对外演示时隐去真实课名、教师、地点与作业名（只改显示层，不动真实数据）
+                DevSection("演示模式") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("隐藏真实名称", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "课程名→演示课程1..n、教师→教师1..n、地点→演示地点1..n、作业→作业1..n；" +
+                                    "首页/课表/作业/通知/小组件/分享文字同步替换，真实数据不变，用于截图或录屏。",
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = demo,
+                            onCheckedChange = {
+                                vm.setDemoMode(it)
+                                t(if (it) "已开启演示模式" else "已关闭演示模式")
+                            }
+                        )
+                    }
+                    if (demo) {
+                        Text("提示：演示模式下课程编辑入口已禁用（防止演示名写回真实数据）；关闭开发者模式会同时关闭演示模式。", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
                     }
                 }
 

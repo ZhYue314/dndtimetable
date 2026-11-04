@@ -3,12 +3,14 @@ package com.dndtimetable.ui
 import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.dndtimetable.data.db.Course
 import com.dndtimetable.data.db.DndPolicy
 import com.dndtimetable.data.db.Semester
 import com.dndtimetable.data.db.WeekType
 import com.dndtimetable.data.prefs.PeriodTable
 import com.dndtimetable.di.AppGraph
+import com.dndtimetable.domain.DemoNames
 import com.dndtimetable.domain.ScheduleEngine
 import com.dndtimetable.importx.TextImporter
 import com.dndtimetable.importx.WebTableParser
@@ -18,6 +20,7 @@ import com.dndtimetable.system.AppLog
 import com.dndtimetable.system.DevClock
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -52,8 +55,12 @@ fun MainViewModel.buildShareText(scheduleId: Long? = null, onResult: (String) ->
     AppLog.a("生成课表分享文字")
     val sid = scheduleId ?: ScheduleHelper.ensureDefaultSchedule()
     val sem = AppGraph.db.semesterDao().byIdOnce(sid) ?: return@launch
-    val courses = AppGraph.db.courseDao().allCoursesOnce(sid).filter { it.enabled }
+    val all = AppGraph.db.courseDao().allCoursesOnce(sid)
+    // 演示模式：分享文字里的课名/教师/地点也用演示名（分享内容常被截图/转发；编号与 App 内一致）
+    val demo = if (AppGraph.settings.demoMode.first()) DemoNames.build(all) else null
+    val courses = all.filter { it.enabled }
         .sortedWith(compareBy({ it.weekday }, { it.startPeriod }, { it.startWeek }))
+        .map { demo?.course(it) ?: it }
     val sb = StringBuilder()
     sb.appendLine("#dndtimetable 课表")
     sb.appendLine("#名称: ${sem.name}")
@@ -215,14 +222,17 @@ internal suspend fun MainViewModel.importParsed(
     val curPeriods = AppGraph.settings.getPeriodsFor(sid)
     val expanded = need > curPeriods.size
     if (expanded) AppGraph.settings.setPeriodsFor(sid, PeriodTable.extend(curPeriods, need, AppGraph.settings.getPeriodRule()))
-    AppGraph.db.courseDao().deleteAllOf(sid)   // 覆盖语义：清空目标课表后写入，避免重复（一键导入=替换课表）
-    AppGraph.db.courseDndRuleDao().deleteAllOf(sid)
-    courses.forEach { AppGraph.db.courseDao().insert(withOnlineDefault(it).copy(id = 0, scheduleId = sid)) }
-    notes.forEach { nm ->
-        AppGraph.db.courseDao().insert(
-            Course(name = nm, weekday = 1, startPeriod = 1, endPeriod = 1,
-                startWeek = 1, endWeek = 1, weekType = WeekType.ALL, enabled = false, scheduleId = sid)
-        )
+    // 覆盖导入 = 先删旧再写新：必须放在事务里，否则中途失败/进程被杀会丢原课表
+    AppGraph.db.withTransaction {
+        AppGraph.db.courseDao().deleteAllOf(sid)
+        AppGraph.db.courseDndRuleDao().deleteAllOf(sid)
+        courses.forEach { AppGraph.db.courseDao().insert(withOnlineDefault(it).copy(id = 0, scheduleId = sid)) }
+        notes.forEach { nm ->
+            AppGraph.db.courseDao().insert(
+                Course(name = nm, weekday = 1, startPeriod = 1, endPeriod = 1,
+                    startWeek = 1, endWeek = 1, weekType = WeekType.ALL, enabled = false, scheduleId = sid)
+            )
+        }
     }
     runCatching { ScheduleHelper.seedBuiltinHolidays(AppGraph.db.semesterDao().byIdOnce(sid)) }   // 导入课表时播种法定节假日（幂等，仅一次）
     // 导入明细逐门落日志：「导入成功但课表显示不对」时，对着日志核对每门课的星期/节次/周次即可定位

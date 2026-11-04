@@ -59,6 +59,7 @@ import com.dndtimetable.data.prefs.DndConfig
 import com.dndtimetable.data.prefs.DndConfigCode
 import com.dndtimetable.data.prefs.Period
 import com.dndtimetable.data.prefs.PeriodTable
+import com.dndtimetable.domain.DemoNames
 import com.dndtimetable.domain.ScheduleEngine
 import com.dndtimetable.importx.ImportPrompts
 import com.dndtimetable.importx.TemplateExporter
@@ -104,6 +105,7 @@ fun AddContentDialog(
 @Composable
 fun PasteCourseDialog(
     src: Course, weekday: Int, startPeriod: Int, curWeek: Int, maxPeriod: Int, totalWeeks: Int,
+    demo: DemoNames? = null,
     onDismiss: () -> Unit, onPaste: (Int, Int, WeekType) -> Unit
 ) {
     var mode by remember { mutableStateOf(if (totalWeeks >= 1) 0 else 1) }   // 0=仅当周 1=指定周数 2=整个学期
@@ -118,7 +120,7 @@ fun PasteCourseDialog(
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "「${src.name}」→ 周${ScheduleEngine.weekdayName(weekday)} 第$startPeriod~${endPeriod}节",
+                    "「${demo?.courseName(src.name) ?: src.name}」→ 周${ScheduleEngine.weekdayName(weekday)} 第$startPeriod~${endPeriod}节",
                     fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
@@ -175,6 +177,7 @@ fun PasteCourseDialog(
 @Composable
 fun DeleteCourseDialog(
     src: Course, curWeek: Int, totalWeeks: Int,
+    demo: DemoNames? = null,
     onDismiss: () -> Unit, onDelete: (List<Course>) -> Unit
 ) {
     var mode by remember { mutableStateOf(if (totalWeeks >= 1) 0 else 1) }   // 0=仅当周 1=指定周数 2=整个学期
@@ -188,7 +191,7 @@ fun DeleteCourseDialog(
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "「${src.name}」→ 周${ScheduleEngine.weekdayName(src.weekday)} 第${src.startPeriod}~${src.endPeriod}节 · 第${src.startWeek}~${src.endWeek}周",
+                    "「${demo?.courseName(src.name) ?: src.name}」→ 周${ScheduleEngine.weekdayName(src.weekday)} 第${src.startPeriod}~${src.endPeriod}节 · 第${src.startWeek}~${src.endWeek}周",
                     fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
@@ -255,6 +258,7 @@ fun CourseDndDialog(
     semester: Semester?,
     periods: List<Period>,
     targetDate: LocalDate?,
+    demo: DemoNames? = null,
     onClose: () -> Unit
 ) {
     val rules by vm.dndRules.collectAsState()
@@ -272,7 +276,7 @@ fun CourseDndDialog(
         title = { Text("免打扰设置") },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(course.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(demo?.courseName(course.name) ?: course.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf("学期", "星期", "今日").forEachIndexed { i, label ->
                         SegmentedButton(selected = level == i, onClick = { level = i }, shape = segItemShape(index = i, count = 3)) { Text(label, fontSize = 12.sp) }

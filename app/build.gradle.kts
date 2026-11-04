@@ -23,7 +23,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 1
-        versionName = "1.1.04-test"
+        versionName = "1.2"
     }
 
     buildTypes {
@@ -58,9 +58,11 @@ android {
         compose = true
     }
     lint {
-        // Kotlin 2.0.21 下 lint 的 NonNullableMutableLiveDataDetector 有已知崩溃，跳过 release lint
-        checkReleaseBuilds = false
-        abortOnError = false
+        // Kotlin 2.0.21 下 lint 的 NonNullableMutableLiveDataDetector 有已知崩溃：
+        // 只禁用该 detector（而不是整块关掉 lint），并恢复发布构建的 lint 门禁。
+        disable += "NullSafeMutableLiveData"
+        checkReleaseBuilds = true
+        abortOnError = true
     }
     testOptions {
         unitTests {

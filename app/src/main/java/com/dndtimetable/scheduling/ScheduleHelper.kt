@@ -38,7 +38,7 @@ internal fun shouldEndOrphanSession(
     ((sessionScheduleId != null && sessionScheduleId != activeScheduleId) || !nextEventExists)
 
 object ScheduleHelper {
-    private const val NOTICE_KEY_MASK = 31   // 与 AlarmScheduler.NOTICE_KEY_MAX 对应
+    private const val NOTICE_KEY_MASK = 63   // 与 AlarmScheduler.NOTICE_KEY_MAX 对应（满课日事件可能 >32）
 
     /**
      * 通知事件 key：进程内单调递增（0..31 循环）。
@@ -90,12 +90,18 @@ object ScheduleHelper {
     }
 
     suspend fun scheduleNext(context: Context) {
-        // 总开关关闭（或未授通知使用权 = 有效关闭）：撤掉一切调度与通知
+        // 总开关关闭（或未授通知使用权 = 有效关闭）：撤掉一切调度与通知；若仍有静音会话必须还原，
+        // 否则手机会停在静音/勿扰（撤销授权后不会再有事件触发 end()）
         if (!AppGraph.settings.schedulingActive()) {
+            // 关闭调度前先把「待还原」墓碑补完（可能会话快照已丢、只剩墓碑）
+            runCatching { SilentExecutor.healPendingEnd(context) }
+            runCatching { if (DndStateStore(context).loadFilter() != null) SilentExecutor.end(context) }
             AlarmScheduler.cancel(context)
             StatusNotification.cancel(context)
             return
         }
+        // 上次 end() 未跑完（强停/安装更新）→ 先补还原，再进入正常调度
+        SilentExecutor.healPendingEnd(context)
         // 每次唤醒（事件/开机/改时/打开 App/小组件刷新）顺带自愈：
         // ① 孤儿归零（音量卡 0）；② 残留的自定义 DND 策略（end() 未跑完时静默污染系统设置）
         SilentExecutor.healOrphanZeroedVolume(context)
@@ -122,8 +128,13 @@ object ScheduleHelper {
             // 孤儿会话自愈：窗口已过/切到无课课表，但快照仍在（DND_END 闹钟丢失、切换课表后旧会话未收尾）
             // → 结束会话还原状态。否则残留快照会让免打扰与常驻通知一直挂着（切回无课课表后 DND 关不掉）。
             val store = DndStateStore(context)
-            val sessionActive = store.loadFilter() != null && !store.isSessionStale()
-            if (shouldEndOrphanSession(sessionActive, store.loadSessionScheduleId(), activeId, r.next != null)) {
+            val hasSnapshot = store.loadFilter() != null
+            val sessionActive = hasSnapshot && !store.isSessionStale()
+            if (hasSnapshot && !sessionActive) {
+                // 跨天/强停残留：快照已过期，不会再有 DND_END 事件，直接按快照还原并清理
+                AppLog.w("dndtimetable", "scheduleNext: 跨天残留会话，自动结束还原")
+                SilentExecutor.end(context)
+            } else if (shouldEndOrphanSession(sessionActive, store.loadSessionScheduleId(), activeId, r.next != null)) {
                 AppLog.w("dndtimetable", "scheduleNext: 窗口外残留会话（切表/无后续事件），自动结束")
                 SilentExecutor.end(context)
             } else if (sessionActive) {
@@ -143,15 +154,18 @@ object ScheduleHelper {
         val lead = AppGraph.settings.noticeLeadMin.first()
         val rule = AppGraph.settings.periodRule.first()
         ScheduleEngine.nextNoticeEvents(semester, courses, specials, periods, rule, zone, now, lead, pre, post, dndRules).forEach { e ->
-            AlarmScheduler.schedule(
-                context, e.timeMillis,
-                when (e.kind) {
-                    ScheduleEngine.NoticeKind.PRE -> AlarmKind.NOTICE_PRE
-                    ScheduleEngine.NoticeKind.CONTENT -> AlarmKind.NOTICE_CONTENT
-                    ScheduleEngine.NoticeKind.HIDE -> AlarmKind.NOTICE_HIDE
-                },
-                key = nextNoticeKey()
-            )
+            // 课前提醒必须绝对准时（Doze 下 while-idle 闹钟可能被顺延数分钟）→ 仍用 setAlarmClock；
+            // 课中/课间的通知内容刷新与撤卡改用静默精确闹钟，避免全天占用系统闹钟图标。
+            val kind = when (e.kind) {
+                ScheduleEngine.NoticeKind.PRE -> AlarmKind.NOTICE_PRE
+                ScheduleEngine.NoticeKind.CONTENT -> AlarmKind.NOTICE_CONTENT
+                ScheduleEngine.NoticeKind.HIDE -> AlarmKind.NOTICE_HIDE
+            }
+            if (kind == AlarmKind.NOTICE_PRE) {
+                AlarmScheduler.schedule(context, e.timeMillis, kind, key = nextNoticeKey())
+            } else {
+                AlarmScheduler.scheduleQuiet(context, e.timeMillis, kind, key = nextNoticeKey())
+            }
         }
         // 媒体屏蔽 = 事件驱动 + 前台服务保活（MediaKeepaliveService 由 start() 拉起、end() 停止）：
         // 进程被服务保住 → 拔/插耳机、DND 变化等回调常驻即时响应；被划后台时由服务 onTaskRemoved

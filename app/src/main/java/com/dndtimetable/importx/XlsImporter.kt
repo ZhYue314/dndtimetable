@@ -69,6 +69,9 @@ object XlsImporter {
             0xA1.toByte(), 0xB1.toByte(), 0x1A, 0xE1.toByte()
         )
 
+        /** 单个流链上限：防 FAT 环链/异常文件无限增长（正常课表文件远小于此）。 */
+        private const val MAX_CHAIN_BYTES = 32 * 1024 * 1024
+
         fun isOle2(b: ByteArray): Boolean =
             b.size >= 8 && MAGIC.indices.all { b[it] == MAGIC[it] }
 
@@ -143,8 +146,10 @@ object XlsImporter {
         private fun readChain(b: ByteArray, fat: List<Int>, start: Int, size: Int, sectorSize: Int): ByteArray {
             val out = ByteArrayOutputStream()
             var s = start
-            var guard = 0
-            while (s >= 0 && guard++ < 1_000_000) {
+            // visited 防 FAT 指向同一扇区成环：旧实现只有次数上限，环链会写满上限（最坏 ~4GB OOM）
+            val visited = HashSet<Int>()
+            while (s >= 0 && visited.add(s)) {
+                if (out.size() > MAX_CHAIN_BYTES) throw Exception("表格文件异常（流链过大），已中止解析")
                 val base = (s + 1) * sectorSize
                 if (base < 0 || base + sectorSize > b.size) break
                 out.write(b, base, sectorSize)
@@ -157,8 +162,9 @@ object XlsImporter {
         private fun readMiniChain(container: ByteArray, miniFat: IntArray, start: Int, size: Int, miniSize: Int): ByteArray {
             val out = ByteArrayOutputStream()
             var s = start
-            var guard = 0
-            while (s >= 0 && guard++ < 1_000_000) {
+            val visited = HashSet<Int>()
+            while (s >= 0 && visited.add(s)) {
+                if (out.size() > MAX_CHAIN_BYTES) throw Exception("表格文件异常（流链过大），已中止解析")
                 val base = s * miniSize
                 if (base < 0 || base + miniSize > container.size) break
                 out.write(container, base, miniSize)

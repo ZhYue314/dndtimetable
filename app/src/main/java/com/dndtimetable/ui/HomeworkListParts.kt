@@ -68,6 +68,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dndtimetable.domain.ArchivedHomework
+import com.dndtimetable.domain.DemoHomeworkNames
+import com.dndtimetable.domain.DemoNames
 import com.dndtimetable.domain.HomeworkBucket
 import com.dndtimetable.domain.HomeworkGroup
 import com.dndtimetable.domain.HomeworkItem
@@ -120,6 +122,9 @@ internal fun HomeworkListBody(
     historyCounts: Map<String, Int>,
     historyAutoCourses: Set<String>,
     historyOpen: Boolean,
+    /** 演示模式：课名/作业名显示层替换（null=关闭）；归档/恢复回调仍收真实名称。 */
+    demo: DemoNames? = null,
+    demoHomework: DemoHomeworkNames? = null,
     onToggle: (String) -> Unit,
     onToggleHistory: () -> Unit,
     onRefresh: () -> Unit,
@@ -163,6 +168,7 @@ internal fun HomeworkListBody(
                         SwipeToArchive(onArchive = { onArchiveCourse(group.course) }) {
                             HomeworkGroupHeader(
                                 group = group,
+                                demo = demo,
                                 expanded = open,
                                 onToggle = { onToggle(group.key) },
                                 hint = "右滑归档"
@@ -171,6 +177,7 @@ internal fun HomeworkListBody(
                     } else {
                         HomeworkGroupHeader(
                             group = group,
+                            demo = demo,
                             expanded = open,
                             onToggle = { onToggle(group.key) }
                         )
@@ -191,10 +198,10 @@ internal fun HomeworkListBody(
                                     if (group.bucket == HomeworkBucket.PENDING) {
                                         // 待提交卡片右滑 = 只归档这一条作业
                                         SwipeToArchive(onArchive = { onArchiveItem(item) }) {
-                                            HomeworkRow(item, nowMs, onOpenDetail)
+                                            HomeworkRow(item, nowMs, onOpenDetail, demo, demoHomework)
                                         }
                                     } else {
-                                        HomeworkRow(item, nowMs, onOpenDetail)
+                                        HomeworkRow(item, nowMs, onOpenDetail, demo, demoHomework)
                                     }
                                 }
                             }
@@ -230,7 +237,7 @@ internal fun HomeworkListBody(
                         val auto = course in historyAutoCourses
                         val row: @Composable () -> Unit = {
                             HistoryRow(
-                                title = course,
+                                title = demo?.courseName(course) ?: course,
                                 subtitle = when {
                                     auto -> "自动归档 · 没作业（7天查一次，右滑不再查）"
                                     n > 0 -> "课程 · 当前 $n 项"
@@ -248,9 +255,9 @@ internal fun HomeworkListBody(
                     }
                     historyItems.forEach { a ->
                         HistoryRow(
-                            title = a.title.ifBlank { "（未命名作业）" },
+                            title = (demoHomework?.title(a.course, a.title) ?: a.title).ifBlank { "（未命名作业）" },
                             subtitle = listOfNotNull(
-                                a.course.takeIf { it.isNotBlank() },
+                                demo?.courseName(a.course)?.takeIf { it.isNotBlank() },
                                 "已归档作业"
                             ).joinToString(" · "),
                             onRestore = { onRestoreItem(a) }
@@ -266,6 +273,7 @@ internal fun HomeworkListBody(
 @Composable
 private fun HomeworkGroupHeader(
     group: HomeworkGroup,
+    demo: DemoNames? = null,
     expanded: Boolean,
     onToggle: () -> Unit,
     hint: String = ""
@@ -279,7 +287,7 @@ private fun HomeworkGroupHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            group.title,
+            if (group.isCourse) demo?.courseName(group.course) ?: group.title else group.title,
             Modifier.weight(1f),
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
@@ -467,7 +475,13 @@ private fun HistoryRow(title: String, subtitle: String, onRestore: () -> Unit) {
 }
 
 @Composable
-private fun HomeworkRow(item: HomeworkItem, nowMs: Long, onOpen: (HomeworkItem) -> Unit) {
+private fun HomeworkRow(
+    item: HomeworkItem,
+    nowMs: Long,
+    onOpen: (HomeworkItem) -> Unit,
+    demo: DemoNames? = null,
+    demoHomework: DemoHomeworkNames? = null
+) {
     val rem = HomeworkList.remainingMinutes(item.leftTime, nowMs)
     val badge: Pair<String, Color>? = when {
         !item.finished && rem != null && rem < 0 -> "已截止" to MaterialTheme.colorScheme.onSurfaceVariant
@@ -481,7 +495,7 @@ private fun HomeworkRow(item: HomeworkItem, nowMs: Long, onOpen: (HomeworkItem) 
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    item.title.ifBlank { "（未命名作业）" },
+                    (demoHomework?.title(item.course, item.title) ?: item.title).ifBlank { "（未命名作业）" },
                     Modifier.weight(1f),
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
@@ -492,7 +506,7 @@ private fun HomeworkRow(item: HomeworkItem, nowMs: Long, onOpen: (HomeworkItem) 
                 }
             }
             val sub = listOfNotNull(
-                item.course.takeIf { it.isNotBlank() },
+                (demo?.courseName(item.course) ?: item.course).takeIf { it.isNotBlank() },
                 item.status.takeIf { it.isNotBlank() }
             ).joinToString(" · ")
             if (sub.isNotBlank()) {

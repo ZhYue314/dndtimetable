@@ -33,7 +33,9 @@ object HomeSnapshot {
         val specials: List<SpecialDate> = emptyList(),
         /** 单节课免打扰规则 + 周末开关：课表页「不静音」角标首帧即出，不等 Room（旧快照没有，缺省即可）。 */
         val dndRules: List<CourseDndRule> = emptyList(),
-        val weekendDnd: Boolean = false
+        val weekendDnd: Boolean = false,
+        /** 演示模式开关：冷启动首帧就按演示名显示，避免先闪一下真实课名（旧快照没有此字段，缺省关闭）。 */
+        val demoMode: Boolean = false
     )
 
     private fun courseJson(c: Course): JSONObject = JSONObject()
@@ -141,6 +143,7 @@ object HomeSnapshot {
             .put("specials", JSONArray().apply { d.specials.forEach { put(specialJson(it)) } })
             .put("dndRules", JSONArray().apply { d.dndRules.forEach { put(ruleJson(it)) } })
             .put("weekendDnd", d.weekendDnd)
+            .put("demoMode", d.demoMode)
         context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
             .edit().putString(KEY, json.toString()).apply()
     }
@@ -169,7 +172,8 @@ object HomeSnapshot {
             dndRules = j.optJSONArray("dndRules")?.let { a ->
                 (0 until a.length()).map { ruleFromJson(a.getJSONObject(it)) }
             } ?: emptyList(),
-            weekendDnd = j.optBoolean("weekendDnd", false)
+            weekendDnd = j.optBoolean("weekendDnd", false),
+            demoMode = j.optBoolean("demoMode", false)
         )
     }.getOrNull()
 

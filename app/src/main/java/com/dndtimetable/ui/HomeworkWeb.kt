@@ -609,7 +609,13 @@ internal class DndJsBridge(
     private val onHideKeyboard: () -> Unit,
     private val onSubmitted: () -> Unit
 ) {
-    private fun trusted(): Boolean = currentUrl().contains("chaoxing.com")
+    private fun trusted(): Boolean {
+        // 严格按 host 判断：`contains("chaoxing.com")` 会被
+        // https://evil.example/?ref=chaoxing.com 这类地址命中；且 JS 桥对页面内所有 frame 可见，
+        // 只校验主框架 URL 不能证明调用方可信，至少要把 host 收紧到学习通域名。
+        val host = runCatching { android.net.Uri.parse(currentUrl()).host }.getOrNull()?.lowercase() ?: return false
+        return host == "chaoxing.com" || host.endsWith(".chaoxing.com")
+    }
 
     @JavascriptInterface
     fun log(msg: String?) {

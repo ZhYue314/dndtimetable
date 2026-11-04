@@ -30,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -98,7 +99,9 @@ class CourseWidgetProvider : AppWidgetProvider() {
             val today: LocalDate,           // 头部日期（今天）
             val nextDayDate: LocalDate?,    // 第二区日期（≥3 天时标签显示 M.d）
             /** 今天无课且明天也没课：空态第二行「下次上课 M.d 周X」；null = 近期无课。 */
-            val hint: String? = null
+            val hint: String? = null,
+            /** 演示模式：窄文字版地址不做「只取字母数字」，直接显示演示地点名。 */
+            val demoMode: Boolean = false
         )
 
         /** dp → 格子数（≥1）。系统报告 minSize 约 70*格数-30。 */
@@ -252,7 +255,12 @@ class CourseWidgetProvider : AppWidgetProvider() {
             val nowMs = now.toEpochMilli()
             val today = now.atZone(zone).toLocalDate()
 
-            val todayTl = buildTimeline(semester, courses, specials, periods, zone, today)
+            // 演示模式：小组件里的课程名/地点/教师换成演示名（与 App 课表共用 DemoNames 编号）。
+            // 时间线先用真实课程算（去重/排序依赖课程内容），再把展示字段换掉，不影响「今天/明天」判定。
+            val demo = if (AppGraph.settings.demoMode.first()) com.dndtimetable.domain.DemoNames.build(courses) else null
+            val shownCourses = if (demo != null) courses.map { demo.course(it) } else courses
+
+            val todayTl = maskTimeline(buildTimeline(semester, courses, specials, periods, zone, today), demo)
             val todayDayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
             val hasUnfinishedToday = todayTl.any { stateOf(it, todayDayStart, nowMs) != STATE_PAST }
 
@@ -260,7 +268,10 @@ class CourseWidgetProvider : AppWidgetProvider() {
             // 「明日 / 后天 / M.d」——此前的 bug 是周五取到周日却仍标「明日」）
             val nextDay = (1..7L).map { today.plusDays(it) }
                 .firstOrNull { buildTimeline(semester, courses, specials, periods, zone, it).isNotEmpty() }
-            val nextTl = nextDay?.let { buildTimeline(semester, courses, specials, periods, zone, it) } ?: emptyList()
+            val nextTl = maskTimeline(
+                nextDay?.let { buildTimeline(semester, courses, specials, periods, zone, it) } ?: emptyList(),
+                demo
+            )
             val nextDayOffset = nextDay?.let { it.toEpochDay() - today.toEpochDay() }?.toInt() ?: 0
 
             // 今天无课：只列明天的课（带「明日」标）；更远的有课日改为「今日无课 + 下次上课」提示
@@ -277,8 +288,8 @@ class CourseWidgetProvider : AppWidgetProvider() {
             }
             val hint = if (show) null else nextClassHint(nextDay)
             // 与 App 课表同算法配色：全量启用课程 → 课程名 → 色值
-            val colorMap = com.dndtimetable.domain.CourseColors.assign(courses.filter { it.enabled })
-            return WidgetData(status, semester, seq, colorMap, nowMs, today, nextDay, hint)
+            val colorMap = com.dndtimetable.domain.CourseColors.assign(shownCourses.filter { it.enabled })
+            return WidgetData(status, semester, seq, colorMap, nowMs, today, nextDay, hint, demoMode = demo != null)
         }
 
         /** 今天的展示序列：未上课（按时间序）→ 当前课 → 已上课（按时间序）。例：1,2,3 —— 开课前 1,2,3；第 1 节中 2,3,1。 */
@@ -314,6 +325,16 @@ class CourseWidgetProvider : AppWidgetProvider() {
                 else -> STATE_PAST
             }
         }
+
+        /** 演示模式：只替换时间线里要显示的课名/地点/教师，时间与「今天/明日」归属保持不变。 */
+        private fun maskTimeline(list: List<Timeline>, demo: com.dndtimetable.domain.DemoNames?): List<Timeline> =
+            if (demo == null) list else list.map {
+                it.copy(
+                    name = demo.courseName(it.name),
+                    room = demo.location(it.room),
+                    teacher = demo.teacher(it.teacher)
+                )
+            }
 
         private fun titleText(data: WidgetData): String =
             if (data.status.silentNow) "静音中" else data.semester?.name ?: "免打扰课表"
@@ -402,8 +423,9 @@ class CourseWidgetProvider : AppWidgetProvider() {
                 val tag = courseTagLabel(it.dayOffset, it.isPast, data.nextDayDate)?.let { "$it " } ?: ""
                 if (textStyle) {
                     // 1×n 文字版：课程名（可两行）+ 地址（仅字母数字），无时间行（挤空间给更多条目）
+                    // 演示模式：演示地点名不是「S50607」这类可缩写地址，直接显示整段，保证地点也有演示名
                     row.setTextViewText(R.id.widget_narrow_name, tag + it.name)
-                    row.setTextViewText(R.id.widget_narrow_addr, shortRoom(it.room) ?: "")
+                    row.setTextViewText(R.id.widget_narrow_addr, shortRoom(it.room) ?: if (data.demoMode) it.room.orEmpty() else "")
                 } else {
                     row.setInt(R.id.widget_bar, "setBackgroundColor", courseColor(data, it.name))
                     row.setTextViewText(R.id.widget_course_name, it.name)

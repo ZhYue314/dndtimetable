@@ -41,6 +41,9 @@ class DndStateStore(context: Context) {
     fun loadSessionScheduleId(): Long? =
         if (prefs.contains(KEY_SESSION_SCHEDULE)) prefs.getLong(KEY_SESSION_SCHEDULE, -1L) else null
 
+    /** 会话快照时间戳（毫秒，0=无快照）：用于判断「墓碑属于旧会话还是新会话」。 */
+    fun loadSessionTs(): Long = prefs.getLong(KEY_SESSION_TS, 0L)
+
     /** 快照是否陈旧（无快照/跨天遗留的上一会话快照）：陈旧时下一次 start 应重记课前状态。 */
     fun isSessionStale(): Boolean = isSessionStale(prefs.getLong(KEY_SESSION_TS, 0L), System.currentTimeMillis())
 
@@ -68,8 +71,6 @@ class DndStateStore(context: Context) {
      * 置位后下课时必须还原课前音量（历史 bug：音量回不来），并纳入下课后的延迟复核。
      */
     fun saveMediaZeroed(b: Boolean) = prefs.edit().putBoolean(KEY_MEDIA_ZEROED, b).apply()
-
-    fun loadMediaZeroed(): Boolean = prefs.getBoolean(KEY_MEDIA_ZEROED, false)
 
     /** 上课开启时实际应用的静音机制（决定下课时如何还原）。 */
     fun saveApplied(v: Int) = prefs.edit().putInt(KEY_APPLIED, v).apply()
@@ -126,8 +127,6 @@ class DndStateStore(context: Context) {
         }.getOrNull()
     }
 
-    fun loadPolicyGuardTs(): Long = prefs.getLong(KEY_POLICY_GUARD_TS, 0L)
-
     fun clearPolicyGuard() = prefs.edit()
         .remove(KEY_POLICY_GUARD).remove(KEY_POLICY_GUARD_TS)
         .apply()
@@ -148,15 +147,69 @@ class DndStateStore(context: Context) {
 
     fun loadMediaManualOff(): Boolean = prefs.getBoolean(KEY_MEDIA_MANUAL_OFF, false)
 
-    /** 只清会话快照，**保留归零守卫/策略守卫/手动关闭抑制**（跨会话或跨 end() 有效）。 */
+    /** 只清会话快照，**保留归零守卫/策略守卫/手动关闭抑制/未完成还原记录**。 */
     fun clear() {
         prefs.edit()
             .remove(KEY_FILTER).remove(KEY_RINGER).remove(KEY_MEDIA).remove(KEY_MEDIA_ZEROED)
             .remove(KEY_POLICY).remove(KEY_APPLIED).remove(KEY_APPLIED_MEDIA)
             .remove(KEY_APPLIED_FILTER).remove(KEY_SESSION_TS).remove(KEY_MEDIA_MANUAL_OFF)
             .remove(KEY_SESSION_SCHEDULE)
-            .apply()
+            .commit()
     }
+
+    /**
+     * 未完成的课后还原记录（**跨 clear 保留**）：end() 先清会话快照再逐项还原，
+     * 若进程在这中间被杀/强停，系统会停在静音/勿扰且快照已丢失。把「要还原成什么」写一份
+     * 到这里，下次任何唤醒（App 启动 / scheduleNext / 下一次 start）可据此补还原。
+     */
+    data class PendingEnd(
+        val prevFilter: Int?,
+        val prevRinger: Int?,
+        val applied: Int,
+        val appliedFilter: Boolean,
+        val appliedMedia: Boolean,
+        val preMediaVol: Int?,
+        val prePolicy: Triple<Int, Int, Int>?,
+        val ts: Long
+    )
+
+    fun savePendingEnd(p: PendingEnd) {
+        val fields = listOf(
+            p.prevFilter?.toString() ?: "",
+            p.prevRinger?.toString() ?: "",
+            p.applied.toString(),
+            if (p.appliedFilter) "1" else "0",
+            if (p.appliedMedia) "1" else "0",
+            p.preMediaVol?.toString() ?: "",
+            p.prePolicy?.let { "${it.first},${it.second},${it.third}" } ?: "",
+            p.ts.toString()
+        )
+        prefs.edit().putString(KEY_PENDING_END, fields.joinToString("|")).commit()
+    }
+
+    fun loadPendingEnd(): PendingEnd? {
+        val s = prefs.getString(KEY_PENDING_END, null) ?: return null
+        return runCatching {
+            val f = s.split("|")
+            if (f.size < 8) return null
+            val policy = f[6].takeIf { it.isNotBlank() }?.let {
+                val a = it.split(",").map { v -> v.toInt() }
+                if (a.size < 3) null else Triple(a[0], a[1], a[2])
+            }
+            PendingEnd(
+                prevFilter = f[0].toIntOrNull(),
+                prevRinger = f[1].toIntOrNull(),
+                applied = f[2].toIntOrNull() ?: APPLIED_NONE,
+                appliedFilter = f[3] == "1",
+                appliedMedia = f[4] == "1",
+                preMediaVol = f[5].toIntOrNull(),
+                prePolicy = policy,
+                ts = f[7].toLongOrNull() ?: 0L
+            )
+        }.getOrNull()
+    }
+
+    fun clearPendingEnd() = prefs.edit().remove(KEY_PENDING_END).commit()
 
     companion object {
         private const val KEY_FILTER = "pre_start_filter"
@@ -176,6 +229,7 @@ class DndStateStore(context: Context) {
         private const val KEY_POLICY_GUARD_TS = "policy_guard_ts"
         private const val KEY_MANUAL_SUPPRESS_UNTIL = "manual_suppress_until"
         private const val KEY_MEDIA_MANUAL_OFF = "media_manual_off"
+        private const val KEY_PENDING_END = "pending_end"
         const val APPLIED_LOCAL_RINGER = 0   // 本地 AudioManager 改的铃声
         const val APPLIED_NONE = 1            // 本次会话未动铃声/免打扰（如仅媒体或全未勾选）
         const val APPLIED_DND = 2             // 只设置了免打扰（含铃声降级为全静默）

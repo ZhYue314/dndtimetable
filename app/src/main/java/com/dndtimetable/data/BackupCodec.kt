@@ -114,7 +114,11 @@ object BackupCodec {
         if (version > VERSION) throw IllegalArgumentException("备份来自更新版本（v$version），请先升级 App 再恢复")
         if (root.array("schedules").length() == 0) throw IllegalArgumentException("备份里没有课表数据")
         return try {
-            build(root)
+            val snap = build(root)
+            validate(snap)
+            snap
+        } catch (e: IllegalArgumentException) {
+            throw e
         } catch (_: Exception) {
             throw IllegalArgumentException("备份文件不完整或已损坏")
         }
@@ -207,6 +211,57 @@ object BackupCodec {
             periods = periods, periodRule = periodRule, dndConfig = dndConfig,
             schedulePeriods = schedulePeriods.filterKeys { it in scheduleIds }   // 只保留存在的课表
         )
+    }
+
+    /**
+     * 字段范围校验：备份来自用户可编辑的 JSON 文件，任何越界数值（如 epochDay=Long.MAX、
+     * totalWeeks=Int.MAX）都要在写库前拒绝——否则恢复后每次启动算状态都会抛异常、永久闪退。
+     */
+    private fun validate(s: Snapshot) {
+        fun requireDate(epochDay: Long, field: String) {
+            try {
+                java.time.LocalDate.ofEpochDay(epochDay)
+            } catch (_: Exception) {
+                throw IllegalArgumentException("备份数据异常：$field 日期越界（$epochDay）")
+            }
+        }
+        s.schedules.forEach {
+            // 上限与 UI/数据模型对齐：UI「总周数」只要求 >=1、无上限，61+ 周是用户合法数据，
+            // 这里仅防 Int 溢出与日期越界（520 周 = 10 年，足够覆盖任何真实学期）。
+            if (it.totalWeeks !in 1..520) throw IllegalArgumentException("备份数据异常：学期总周数应为 1~520（实际 ${it.totalWeeks}）")
+            requireDate(it.startEpochDay, "学期开学日期")
+        }
+        s.courses.forEach {
+            if (it.weekday !in 1..7) throw IllegalArgumentException("备份数据异常：星期应为 1~7（实际 ${it.weekday}）")
+            if (it.startPeriod !in 1..24 || it.endPeriod !in 1..24 || it.startPeriod > it.endPeriod)
+                throw IllegalArgumentException("备份数据异常：课程节次越界（${it.startPeriod}-${it.endPeriod}）")
+            if (it.startWeek !in 1..60 || it.endWeek !in 1..60 || it.startWeek > it.endWeek)
+                throw IllegalArgumentException("备份数据异常：课程周次越界（${it.startWeek}-${it.endWeek}）")
+        }
+        s.specials.forEach {
+            requireDate(it.epochDay, "特殊日期")
+            it.endEpochDay?.let { e ->
+                requireDate(e, "特殊日期结束")
+                if (e < it.epochDay) throw IllegalArgumentException("备份数据异常：假期结束早于开始")
+            }
+            it.sourceEpochDay?.let { d -> requireDate(d, "调休来源日期") }
+        }
+        s.rules.forEach {
+            requireDate(it.dateStart, "单课规则开始日期")
+            requireDate(it.dateEnd, "单课规则结束日期")
+            if (it.dateEnd < it.dateStart) throw IllegalArgumentException("备份数据异常：单课规则结束早于开始")
+            val ps = it.periodStart
+            val pe = it.periodEnd
+            if ((ps != null && ps !in 1..24) || (pe != null && pe !in 1..24))
+                throw IllegalArgumentException("备份数据异常：单课规则节次越界")
+            if (ps != null && pe != null && ps > pe) throw IllegalArgumentException("备份数据异常：单课规则节次颠倒")
+        }
+        // 默认节次表 + 每张课表的独立节次表都要校验（后者恢复后同样会进引擎）
+        val allPeriods = s.periods + s.schedulePeriods.values.flatten()
+        allPeriods.forEach {
+            if (it.startMin !in 0..1440 || it.endMin !in 0..1440 || it.endMin < it.startMin)
+                throw IllegalArgumentException("备份数据异常：节次时间越界（${it.startMin}-${it.endMin}）")
+        }
     }
 
     // ---------------- 小工具 ----------------

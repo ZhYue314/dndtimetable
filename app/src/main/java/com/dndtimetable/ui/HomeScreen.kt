@@ -55,9 +55,18 @@ fun HomeScreen(vm: MainViewModel, onGotoSemester: () -> Unit, onGotoPermissions:
     val dndOn by vm.dndOn.collectAsState()
     val periods by vm.periods.collectAsState()
     val courses by vm.courses.collectAsState()
+    val demoNames by vm.demoNames.collectAsState()
     val context = LocalContext.current
     val zone = ZoneId.systemDefault()
     var nowMs by remember { mutableStateOf(DevClock.nowMs()) }
+    // 演示模式：列表/当前课程在显示层换成演示课名（教师/地点随 Course 副本一起换）；真实数据仍用于排程。
+    val todayCourses = remember(home.todayCourses, demoNames) {
+        demoNames?.let { d -> home.todayCourses.map { d.course(it) } } ?: home.todayCourses
+    }
+    val tomorrowCourses = remember(home.tomorrowCourses, demoNames) {
+        demoNames?.let { d -> home.tomorrowCourses.map { d.course(it) } } ?: home.tomorrowCourses
+    }
+    val currentCourseText = home.currentCourse?.let { demoNames?.courseName(it) ?: it }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -82,29 +91,29 @@ fun HomeScreen(vm: MainViewModel, onGotoSemester: () -> Unit, onGotoPermissions:
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                     Text("当前课程", color = heroDim, fontSize = 13.sp)
-                    Text(home.currentCourse ?: "无课中", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = heroOn)
+                    Text(currentCourseText ?: "无课中", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = heroOn)
                 }
             }
 
-            val byCourse = home.todayCourses.map { c -> c to isCourseNow(c, periods, nowMs) }
+            val byCourse = todayCourses.map { c -> c to isCourseNow(c, periods, nowMs) }
             val upcoming = byCourse.filter { it.second != CourseWhen.PAST }.sortedBy { it.first.startPeriod }
             val past = byCourse.filter { it.second == CourseWhen.PAST }.sortedBy { it.first.startPeriod }
-            val allDone = home.todayCourses.isNotEmpty() && past.size == home.todayCourses.size
+            val allDone = todayCourses.isNotEmpty() && past.size == todayCourses.size
 
             val todayBlock: @Composable () -> Unit = {
-                Text("今日课程（${home.todayCourses.size}）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                if (home.todayCourses.isEmpty()) {
+                Text("今日课程（${todayCourses.size}）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                if (todayCourses.isEmpty()) {
                     Text("今天没有课。", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     (upcoming + past).forEach { (c, when_) -> CourseCard(c, when_, periods) }
                 }
             }
             val tomorrowBlock: @Composable () -> Unit = {
-                Text("明日课程（${home.tomorrowCourses.size}）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                if (home.tomorrowCourses.isEmpty()) {
+                Text("明日课程（${tomorrowCourses.size}）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                if (tomorrowCourses.isEmpty()) {
                     Text("明天没有课。", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    home.tomorrowCourses.forEach { c -> CourseCard(c, null, periods) }
+                    tomorrowCourses.forEach { c -> CourseCard(c, null, periods) }
                 }
             }
             if (courses.none { it.enabled }) {

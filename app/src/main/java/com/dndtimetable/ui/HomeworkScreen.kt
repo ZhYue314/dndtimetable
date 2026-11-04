@@ -64,6 +64,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +79,8 @@ import com.dndtimetable.data.HomeworkArchiveStore
 import com.dndtimetable.data.HomeworkCache
 import com.dndtimetable.data.HomeworkWorksCache
 import com.dndtimetable.domain.ArchivedHomework
+import com.dndtimetable.domain.DemoHomeworkNames
+import com.dndtimetable.domain.DemoNames
 import com.dndtimetable.domain.HomeworkArchiveState
 import com.dndtimetable.domain.HomeworkBucket
 import com.dndtimetable.domain.HomeworkItem
@@ -138,6 +141,20 @@ fun HomeworkScreen(
     var historyOpen by remember { mutableStateOf(false) }
     // M100：归档（整门课程 / 单条作业）——存 homework_archive，刷新/清缓存都不清，历史行可恢复
     var archive by remember { mutableStateOf(HomeworkArchiveState()) }
+
+    // 演示模式（开发者选项）：课名/作业名在显示层换成「演示课程N / 作业N」，真实数据仍用于抓取/归档/恢复。
+    // 作业页还会出现课表里没有的课程（往年课程等）→ 继续编号；编号在状态分组/课程分组/历史里保持一致。
+    val baseDemo by vm.demoNames.collectAsState()
+    val demo = remember(baseDemo, items, archive) {
+        baseDemo?.withExtraCourses(
+            items.map { it.course } + archive.allArchivedCourseNames() + archive.keptCourseNames()
+        )
+    }
+    val demoHomework = remember(demo, items, archive) {
+        if (demo == null) null else DemoHomeworkNames.build(items, archive.historyItems())
+    }
+    // WebViewClient 只创建一次、回调里拿不到最新组合值：用 rememberUpdatedState 让标题防覆盖判定始终读到当前开关
+    val demoTitleMasked by rememberUpdatedState(demo != null)
 
     /** 保存归档状态（M100：落盘 homework_archive；刷新/清缓存都不清）。 */
     fun persistArchive(next: HomeworkArchiveState) {
@@ -481,7 +498,7 @@ fun HomeworkScreen(
             return
         }
         AppLog.a("作业 打开作答页 ${item.title.take(20)}")
-        detailTitle = item.title.ifBlank { "作业详情" }
+        detailTitle = demoHomework?.title(item.course, item.title) ?: item.title.ifBlank { "作业详情" }
         detailUrl = raw
         detailLoading = true
         detailReady = false
@@ -830,7 +847,7 @@ fun HomeworkScreen(
         if (name.isBlank()) return
         persistArchive(archive.archiveCourse(name))
         AppLog.a("作业 归档课程 ${name.take(20)}")
-        snackWithUndo("已归档课程「${name.take(12)}」") {
+        snackWithUndo("已归档课程「${(demo?.courseName(name) ?: name).take(12)}」") {
             persistArchive(archive.restoreCourse(name))
             AppLog.a("作业 撤销归档课程 ${name.take(20)}")
         }
@@ -840,7 +857,7 @@ fun HomeworkScreen(
         if (item.title.isBlank()) return
         persistArchive(archive.archiveItem(item))
         AppLog.a("作业 归档作业 ${item.course.take(12)} / ${item.title.take(20)}")
-        snackWithUndo("已归档「${item.title.take(14)}」") {
+        snackWithUndo("已归档「${(demoHomework?.title(item.course, item.title) ?: item.title).take(14)}」") {
             persistArchive(archive.restoreItem(archive.archivedItemKey(item)))
             AppLog.a("作业 撤销归档作业 ${item.title.take(20)}")
         }
@@ -850,7 +867,7 @@ fun HomeworkScreen(
         val wasAuto = archive.isAutoArchived(name)
         persistArchive(archive.restoreCourse(name))
         AppLog.a("作业 恢复课程 ${name.take(20)}")
-        snackWithUndo("已恢复课程「${name.take(12)}」") {
+        snackWithUndo("已恢复课程「${(demo?.courseName(name) ?: name).take(12)}」") {
             persistArchive(
                 if (wasAuto) archive.revertManualizeToAuto(name) else archive.archiveCourse(name)
             )
@@ -866,7 +883,7 @@ fun HomeworkScreen(
         if (name.isBlank()) return
         persistArchive(archive.archiveCourse(name))
         AppLog.a("作业 自动归档转手动归档 ${name.take(20)}")
-        snackWithUndo("已改为手动归档「${name.take(12)}」") {
+        snackWithUndo("已改为手动归档「${(demo?.courseName(name) ?: name).take(12)}」") {
             persistArchive(archive.revertManualizeToAuto(name))
             AppLog.a("作业 撤销手动归档 ${name.take(20)}")
         }
@@ -875,7 +892,7 @@ fun HomeworkScreen(
     fun restoreHomework(a: ArchivedHomework) {
         persistArchive(archive.restoreItem(a.key))
         AppLog.a("作业 恢复作业 ${a.key.take(30)}")
-        snackWithUndo("已恢复「${a.title.take(14)}」") {
+        snackWithUndo("已恢复「${(demoHomework?.title(a.course, a.title) ?: a.title).take(14)}」") {
             persistArchive(archive.archiveItem(a.course, a.title))
             AppLog.a("作业 撤销恢复作业 ${a.key.take(30)}")
         }
@@ -904,7 +921,8 @@ fun HomeworkScreen(
         settings.setSupportZoom(true)
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        // 作业/作答页全为学习通 https 页面：混合内容一律不加载，避免 http 子资源被中间人替换
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -914,7 +932,8 @@ fun HomeworkScreen(
                 currentUrl = { urlHolder.value },
                 onLog = { msg -> AppLog.a("作业桥 ${msg.take(2000)}") },
                 onToast = { msg -> mainHandler.post { toast(msg.take(80)) } },
-                onExit = { mainHandler.post { if (detailMode) exitDetail(true) } },
+                // 页面请求退出时走与返回键相同的脏检查：未保存的作答不能因页面信号被静默丢弃
+                onExit = { mainHandler.post { if (detailMode) requestExit() } },
                 onHideKeyboard = {
                     mainHandler.post {
                         runCatching {
@@ -1020,9 +1039,9 @@ fun HomeworkScreen(
                 return true
             }
 
-            /** 详情页标题跟随页面。 */
+            /** 详情页标题跟随页面；演示模式下页面标题是真实作业名，不覆盖已替换的演示标题。 */
             override fun onReceivedTitle(view: WebView, title: String?) {
-                if (detailMode && !title.isNullOrBlank() && title != "作业") detailTitle = title
+                if (detailMode && !demoTitleMasked && !title.isNullOrBlank() && title != "作业") detailTitle = title
             }
         }
         webViewClient = object : WebViewClient() {
@@ -1321,6 +1340,8 @@ fun HomeworkScreen(
                     historyCounts = historyCounts,
                     historyAutoCourses = historyAutoCourses,
                     historyOpen = historyOpen,
+                    demo = demo,
+                    demoHomework = demoHomework,
                     onToggle = { toggleGroup(it) },
                     onToggleHistory = { historyOpen = !historyOpen },
                     onRefresh = { refresh(notify = true) },

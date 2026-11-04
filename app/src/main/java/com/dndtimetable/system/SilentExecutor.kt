@@ -1,4 +1,4 @@
-﻿package com.dndtimetable.system
+package com.dndtimetable.system
 
 import com.dndtimetable.system.AppLog
 
@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
@@ -176,10 +177,17 @@ object SilentExecutor {
      * 下课时按实际应用的维度逐一还原（DndStateStore 记录）。
      */
     suspend fun start(context: Context) {
+        // 上次 end() 未跑完（强停/安装更新/进程被杀）：先补还原，否则会把"静音中"记成本节课的课前状态
+        healPendingEnd(context)
         // 单门课可单独指定方式（如只有静音、不屏蔽媒体）：上课事件触发时取当前课的方式，否则用全局
         val cfg = StatusSource.effectiveDndConfig(context)
         val dnd = DndController(context)
         val store = DndStateStore(context)
+        // 跨天残留的上一会话（强停/关机错过 DND_END）：先还原旧会话，再按新会话记录课前状态
+        if (store.loadFilter() != null && store.isSessionStale()) {
+            AppLog.w("dndtimetable", "start: 检出跨天残留会话，先还原旧会话")
+            end(context)
+        }
 
         // 幂等：一次上课事件链里多个入口各调一次 start()（NOTICE_CONTENT 通知刷新与 DND_START 闹钟前后脚、
         // ScheduleReceiver 之后再走 scheduleNext 收尾）——重复应用只会重复打系统 API 并刷十几行重复日志。
@@ -448,13 +456,28 @@ object SilentExecutor {
         // 一次性读出快照后立即失效会话：后续 filter 写操作触发的
         // INTERRUPTION_FILTER_CHANGED 广播不会再被 reapplyAfterDndChange 补打回去（防"关不掉"）
         val prevFilter = store.loadFilter()
-        if (prevFilter != null) AppLog.a("静音会话结束")
+        if (prevFilter == null) {
+            // 无会话：不能走下面"全部关闭（铃声正常）"分支（会擅自改用户设置）；
+            // 但若存在上次 end() 未完成的「待还原」记录，必须先补还原，否则记录会永久丢失
+            healPendingEnd(context)
+            return
+        }
+        AppLog.a("静音会话结束")
         val prevRinger = store.loadRinger()
         val appliedFilter = store.loadAppliedFilter()
         val applied = store.loadApplied()
         val appliedMedia = store.loadAppliedMedia()
         val preMediaVol = store.loadPreMediaVolume()
         val prePolicy = store.loadPrePolicy()
+        // 先写"待还原"记录再清会话：进程若在后面的还原途中被杀/被安装器强停，
+        // 下次任何唤醒可据此补还原（否则系统会停在静音/勿扰且快照已丢失）
+        store.savePendingEnd(
+            DndStateStore.PendingEnd(
+                prevFilter = prevFilter, prevRinger = prevRinger, applied = applied,
+                appliedFilter = appliedFilter, appliedMedia = appliedMedia,
+                preMediaVol = preMediaVol, prePolicy = prePolicy, ts = System.currentTimeMillis()
+            )
+        )
         store.clear()
         // 关闭行为由课前状态自动判定：
         // - 课前有用户手动免打扰（filter 非正常/未知）→ 保留：还原课前（手动 DND 留着）；
@@ -482,6 +505,7 @@ object SilentExecutor {
                 AppLog.w("dndtimetable", "end: 新会话未接管媒体屏蔽 → 仍还原媒体")
                 restoreMedia(context, preMediaVol)
             }
+            store.clearPendingEnd()
             return   // 不应用课后音量、不停保活服务（新会话需要它）
         }
         if (!keepPrev) {
@@ -536,6 +560,71 @@ object SilentExecutor {
         // 下课：停止音量监听与前台保活服务（会话已结束）
         VolumeWatcher.stop()
         MediaKeepalive.stop(context)
+        // 还原已全部完成：清掉"待还原"记录（此后进程再被杀也不会误还原用户后续手动设置）
+        store.clearPendingEnd()
+    }
+
+    /** 未完成还原记录的窗口：超过该时长视为过期（避免很久以后误改用户手动的铃声/免打扰）。 */
+    internal const val PENDING_END_WINDOW_MS = 24 * 60 * 60 * 1000L
+
+    /**
+     * 是否应补做未完成的课后还原（纯逻辑，可 JVM 单测）：有记录、未过期、且墓碑属于旧会话。
+     * [sessionTs] = 当前会话快照时间戳；仅当它晚于墓碑（sessionTs > journalTs）才说明已有新会话接管。
+     */
+    internal fun shouldHealPendingEnd(
+        journalTs: Long,
+        nowMs: Long,
+        sessionTs: Long?,
+        windowMs: Long = PENDING_END_WINDOW_MS
+    ): Boolean {
+        if (journalTs <= 0) return false
+        if (nowMs - journalTs !in 0..windowMs) return false   // 过期或时钟回拨
+        return sessionTs == null || sessionTs <= journalTs
+    }
+
+    /**
+     * 补做 end() 未完成的还原（强停/进程被杀/应用内更新安装导致还原中断）。
+     * 调用点：App 启动、每次 scheduleNext、每次 start() 之前、更新安装完成广播、end() 无快照时。
+     */
+    suspend fun healPendingEnd(context: Context) = withContext(Dispatchers.IO) {
+        runCatching {
+            val store = DndStateStore(context)
+            val p = store.loadPendingEnd() ?: return@runCatching
+            val hasSession = store.loadFilter() != null
+            val sessionTs = if (hasSession) store.loadSessionTs() else null
+            if (!shouldHealPendingEnd(p.ts, System.currentTimeMillis(), sessionTs)) {
+                // 过期/时钟回拨/已有更新会话接管：丢弃记录，避免误还原
+                store.clearPendingEnd()
+                return@runCatching
+            }
+            val age = System.currentTimeMillis() - p.ts
+            AppLog.w("dndtimetable", "自愈：检出未完成的课后还原（${age / 1000}s 前），按记录还原")
+            val dnd = DndController(context)
+            val keepPrev = p.prevFilter != null &&
+                p.prevFilter != NotificationManager.INTERRUPTION_FILTER_ALL &&
+                p.prevFilter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+            // 只还原「本次会话确实动过」的维度：仅媒体模式下崩溃时，不能顺手把用户后来手动开的勿扰/静音改掉
+            val touchedFilter = p.appliedFilter || p.applied == DndStateStore.APPLIED_DND ||
+                p.applied == DndStateStore.APPLIED_BORROW_DND
+            val touchedRinger = p.applied == DndStateStore.APPLIED_LOCAL_RINGER
+            if (touchedFilter) {
+                if (keepPrev && p.prevFilter != null) dnd.setFilter(p.prevFilter) else dnd.clear()
+            }
+            if (touchedRinger) {
+                if (keepPrev && p.prevRinger != null) dnd.setRingerModeLocal(p.prevRinger)
+                else dnd.setRingerModeLocal(AudioManager.RINGER_MODE_NORMAL)
+            }
+            if (p.appliedMedia) restoreMedia(context, p.preMediaVol)
+            dnd.restorePolicy3(p.prePolicy)
+            runCatching { store.clearPolicyGuard() }
+            VolumeWatcher.stop()
+            MediaKeepalive.stop(context)
+            // 墓碑属于旧会话（sessionTs <= journalTs）→ 清掉旧快照，避免它被当成存活会话；
+            // 清前重读，防止 heal 期间刚开了新会话被误清
+            if (store.loadFilter() != null && store.loadSessionTs() <= p.ts) store.clear()
+            store.clearPendingEnd()
+            AppLog.a("自愈：未完成的课后还原已处理")
+        }
     }
 
     /** 把铃声设为 SILENT：本地 AudioManager（多次读回重试）→ 已有用户手动免打扰则借用 →（可选）免打扰兜底。返回实际采用的机制。 */

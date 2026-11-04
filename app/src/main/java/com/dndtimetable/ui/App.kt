@@ -131,11 +131,28 @@ var clipboardCourse by mutableStateOf<Course?>(null)
 /** 拉起系统安装器安装已下载的 APK（更新弹窗与关于页「检查更新」共用）。 */
 fun installApk(context: Context, f: File) {
     runCatching {
+        // Android 8+ 需要用户为本应用开启「安装未知应用」；缺失时安装器会静默失败。
+        // 这里先检测并引导到设置页（返回后再点一次安装即可），避免用户以为「点了没反应」。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            com.dndtimetable.system.AppLog.w("dndtimetable", "更新安装：未允许安装未知应用，跳转设置")
+            android.widget.Toast.makeText(context, "请允许「安装未知应用」后重试", android.widget.Toast.LENGTH_LONG).show()
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        android.net.Uri.parse("package:${context.packageName}")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            return
+        }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
         context.startActivity(Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         })
+    }.onFailure {
+        com.dndtimetable.system.AppLog.w("dndtimetable", "拉起安装器失败：${it.javaClass.simpleName} ${it.message}")
     }
 }
 

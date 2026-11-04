@@ -107,6 +107,14 @@
             </intent-filter>
         </receiver>
 
+        <!-- 应用内更新安装完成：系统不会重放 BOOT_COMPLETED，部分 ROM 也会清掉旧闹钟，
+             在这里补一次重排与残留静音状态自愈 -->
+        <receiver android:name=".scheduling.PackageReplacedReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- 系统改时/改时区后重排闹钟 -->
         <receiver android:name=".scheduling.TimeChangedReceiver" android:exported="false">
             <intent-filter>

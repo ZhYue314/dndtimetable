@@ -1,5 +1,6 @@
 package com.dndtimetable.system
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,6 +17,32 @@ class UpdateCheckerTest {
         assertFalse(UpdateChecker.isNewer("0.2.0", "0.2.0"))
         assertFalse(UpdateChecker.isNewer("0.1.9", "0.2.0"))
         assertFalse(UpdateChecker.isNewer("0.2", "0.2.0"))   // 段缺失按 0，不算新
+    }
+
+    @Test
+    fun sameMinorOfficialBeatsTestIteration() {
+        // 规范 §1.11 / P1-19：同一 X.Y 下正式版压过测试迭代号（1.2 > 1.2.01-test），
+        // 否则已装测试版的用户永远收不到该正式版。
+        assertTrue(UpdateChecker.isNewer("1.2", "1.2.01-test"))
+        assertFalse(UpdateChecker.isNewer("1.2.01-test", "1.2"))
+        assertTrue(UpdateChecker.isNewer("1.1", "1.1.04-test"))
+        // 不同 X.Y 仍按数值段比较：1.3.01-test 比 1.2 新（测试通道内部迭代）
+        assertTrue(UpdateChecker.isNewer("1.3.01-test", "1.2"))
+    }
+
+    @Test
+    fun verifyPackageIntegrity() {
+        val f = File.createTempFile("update", ".apk")
+        try {
+            f.writeBytes(byteArrayOf(1, 2, 3, 4))
+            assertTrue(UpdateChecker.verify(f, 4L, null))
+            assertFalse(UpdateChecker.verify(f, 5L, null))            // 半包：大小不符
+            assertFalse(UpdateChecker.verify(f, 4L, "0".repeat(64)))  // 哈希不符
+            assertTrue(UpdateChecker.verify(f, null, null))           // 无校验值（GitHub 兜底源）视为通过
+            assertFalse(UpdateChecker.verify(File(f.parentFile, "no-such.apk"), 4L, null))
+        } finally {
+            f.delete()
+        }
     }
 
     @Test

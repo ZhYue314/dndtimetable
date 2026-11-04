@@ -101,9 +101,19 @@ class MediaKeepaliveService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val store = DndStateStore(this)
         AppLog.d(TAG, "keepalive: onStartCommand（系统重启=${intent == null}）")
-        // 会话已结束（下课/强停后无会话）→ 自停
+        // 会话已结束（下课/强停后无会话）→ 自停。
+        // 注意：startForegroundService 启动后 5 秒内必须调用 startForeground，早退路径也要先占位，
+        // 否则 Android 12+ 会抛 ForegroundServiceDidNotStartInTimeException 直接崩进程。
         if (store.loadFilter() == null || store.isSessionStale()) {
             AppLog.d(TAG, "keepalive: 会话已结束，自停")
+            runCatching {
+                StatusNotification.ensureChannel(this)
+                val n = StatusNotification.buildCardNotification(
+                    this, "上课中", "保持媒体屏蔽监听", StatusNotification.currentMediaAction(this)
+                )
+                startForeground(StatusNotification.NOTIF_ID, n)
+                stopForeground(Service.STOP_FOREGROUND_REMOVE)
+            }
             stopSelf()
             return START_NOT_STICKY
         }

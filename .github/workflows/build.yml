@@ -22,3 +22,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: 单元测试
         run: ./gradlew testDebugUnitTest --console=plain
+      - name: Lint 检查
+        # lintRelease 在 Kotlin 2.0.21 下会因 NonNullableMutableLiveDataDetector 崩溃，CI 仅跑 lintDebug
+        run: ./gradlew lintDebug --console=plain

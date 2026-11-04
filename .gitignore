@@ -1,6 +1,8 @@
 *.iml
 .gradle
-/tools/
+# tools/：只跟踪发布脚本本身；local.env 密钥、publish-site/、publish-state.json 等继续忽略
+/tools/*
+!/tools/publish-update.ps1
 /docs/book/
 /docs/analysis/
 /AGENTS.md
@@ -11,5 +13,6 @@
 /build
 /app/build
 /captures
+.wrangler
 .externalNativeBuild
 .cxx

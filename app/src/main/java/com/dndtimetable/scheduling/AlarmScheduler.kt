@@ -25,7 +25,9 @@ enum class AlarmKind(val requestCode: Int) {
  */
 object AlarmScheduler {
     private const val REQUEST_BASE = 1001
-    private const val NOTICE_KEY_MAX = 31   // 每天最多 16 个上课链，show/hide 各占一码
+    // 通知类 key 池 0..63：满课日（16 节）每节 2 个 show/hide 事件 + 会话首节 PRE，可能超过 32；
+    // kind 之间留 100 的间隔，64 个 key 不会与其它 kind 的 requestCode 相撞。
+    private const val NOTICE_KEY_MAX = 63
 
     /** 是否已获得「精确闹钟」权限（Android 12+ 需要）。 */
     fun canScheduleExact(context: Context): Boolean {

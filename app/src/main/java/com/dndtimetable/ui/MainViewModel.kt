@@ -21,6 +21,7 @@ import com.dndtimetable.data.prefs.DndConfig
 import com.dndtimetable.data.prefs.DndConfigCode
 import com.dndtimetable.data.prefs.HomeSnapshot
 import com.dndtimetable.di.AppGraph
+import com.dndtimetable.domain.DemoNames
 import com.dndtimetable.domain.HolidayRemote
 import com.dndtimetable.domain.LegalHolidays
 import com.dndtimetable.domain.ScheduleEngine
@@ -38,6 +39,7 @@ import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -61,6 +63,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 首帧快照（上次渲染数据）：冷启动直接填充，避免闪「还没有课程」卡片/空网格。 */
     private val boot: HomeSnapshot.Data? = HomeSnapshot.load(app)
+
+    /** 冷启动首帧的演示模式开关与名称映射（来自启动快照）：首帧就按演示名显示，不闪真实课名。 */
+    private val bootDemo: Boolean = boot?.demoMode == true
+    private val bootDemoNames: DemoNames? = boot?.takeIf { it.demoMode }?.let { DemoNames.build(it.courses) }
 
     /** 刷新信号：refresh() 递增后并入 homeStatus，让从系统设置返回时权限状态立即重算（权限授权无广播可监听）。 */
     private val refreshTick = MutableStateFlow(0)
@@ -137,6 +143,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val courses: StateFlow<List<Course>> = activeScheduleId
         .flatMapLatest { AppGraph.db.courseDao().allCourses(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), boot?.courses ?: emptyList())
+    /** 演示模式（开发者选项）：只换显示层名称，真实数据/写库/排程不变；首帧用启动快照，避免闪真实课名。 */
+    val demoMode: StateFlow<Boolean> = AppGraph.settings.demoMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), bootDemo)
+    /** 当前活动课表的演示名称映射（演示模式关闭 = null）；首帧同样来自启动快照。 */
+    val demoNames: StateFlow<DemoNames?> = combine(AppGraph.settings.demoMode, courses) { on, list ->
+        if (on) DemoNames.build(list) else null
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), bootDemoNames)
     val semester: StateFlow<Semester?> = activeScheduleId
         .flatMapLatest { AppGraph.db.semesterDao().byId(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), boot?.semester)
@@ -259,50 +272,64 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         .combine(AppGraph.settings.devOffsetMin) { triple, offsetMin -> triple to offsetMin }
         .combine(AppGraph.settings.weekendDnd) { state, weekendDnd -> state to weekendDnd }
         .combine(refreshTick) { combined, tick ->
-            val (state, weekendDnd) = combined
-            val (triple, offsetMin) = state
-            val (snap, periods, rule) = triple
-            // 直接用发射出的偏移构造"现在"，避免与全局时钟同步的时序竞争
-            val now = Instant.now().plusSeconds(offsetMin * 60L)
-            val zone = ZoneId.systemDefault()
-            val today = now.atZone(zone).toLocalDate()
-            val todayCourses = ScheduleEngine.activeDayCourses(snap.s, snap.c, snap.sp, today)
-            val tomorrowCourses = ScheduleEngine.activeDayCourses(snap.s, snap.c, snap.sp, today.plusDays(1))
-            val lead = AppGraph.settings.noticeLeadMin.first()
-            val st = computeStatus(snap.s, snap.c, snap.sp, periods, zone, now, snap.pre, snap.post, lead, rule, snap.rules, weekendDnd)
-            // 快照编码+写盘是 I/O，放 IO 线程：它是每次 refresh/数据变化都要跑的热路径，别卡主线程
-            withContext(Dispatchers.IO) {
-                runCatching {   // 供下次冷启动首帧使用（首页 + 课表页）
-                    HomeSnapshot.save(
-                        getApplication(),
-                        HomeSnapshot.Data(
-                            today = todayCourses,
-                            tomorrow = tomorrowCourses,
-                            nextText = st.nextText,
-                            currentCourse = st.currentCourse,
-                            hasSemester = snap.s != null,
-                            scheduleId = snap.s?.id ?: activeScheduleId.value,
-                            courses = snap.c,
-                            semester = snap.s,
-                            periods = periods,
-                            specials = snap.sp,
-                            dndRules = snap.rules,
-                            weekendDnd = weekendDnd
+            // 兜底必须放在「每次 tick 的计算内部」：若放到流末尾用 .catch，Flow 会被终结，
+            // 一次异常后首页状态将永久停止更新（与防崩溃意图相反）。
+            try {
+                val (state, weekendDnd) = combined
+                val (triple, offsetMin) = state
+                val (snap, periods, rule) = triple
+                // 直接用发射出的偏移构造"现在"，避免与全局时钟同步的时序竞争
+                val now = Instant.now().plusSeconds(offsetMin * 60L)
+                val zone = ZoneId.systemDefault()
+                val today = now.atZone(zone).toLocalDate()
+                val todayCourses = ScheduleEngine.activeDayCourses(snap.s, snap.c, snap.sp, today)
+                val tomorrowCourses = ScheduleEngine.activeDayCourses(snap.s, snap.c, snap.sp, today.plusDays(1))
+                val lead = AppGraph.settings.noticeLeadMin.first()
+                val st = computeStatus(snap.s, snap.c, snap.sp, periods, zone, now, snap.pre, snap.post, lead, rule, snap.rules, weekendDnd)
+                // 快照编码+写盘是 I/O，放 IO 线程：它是每次 refresh/数据变化都要跑的热路径，别卡主线程
+                withContext(Dispatchers.IO) {
+                    runCatching {   // 供下次冷启动首帧使用（首页 + 课表页）
+                        // 演示开关按落盘值再读一次（不取 StateFlow 当前值）：避免切换瞬间把旧值写进快照，
+                        // 导致下次冷启动首帧用错演示/真实名称
+                        val demoNow = AppGraph.settings.demoMode.first()
+                        HomeSnapshot.save(
+                            getApplication(),
+                            HomeSnapshot.Data(
+                                today = todayCourses,
+                                tomorrow = tomorrowCourses,
+                                nextText = st.nextText,
+                                currentCourse = st.currentCourse,
+                                hasSemester = snap.s != null,
+                                scheduleId = snap.s?.id ?: activeScheduleId.value,
+                                courses = snap.c,
+                                semester = snap.s,
+                                periods = periods,
+                                specials = snap.sp,
+                                dndRules = snap.rules,
+                                weekendDnd = weekendDnd,
+                                demoMode = demoNow
+                            )
                         )
-                    )
+                    }
                 }
+                HomeStatus(
+                    dndGranted = dnd.isAccessGranted(),
+                    silentNow = st.silentNow,
+                    nextText = st.nextText,
+                    todayCourses = todayCourses.sortedBy { it.startPeriod },
+                    tomorrowCourses = tomorrowCourses.sortedBy { it.startPeriod },
+                    currentCourse = st.currentCourse,
+                    hasSemester = snap.s != null,
+                    loaded = true,
+                    refreshSeq = tick
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 数据异常（如恢复坏备份后的越界日期）→ 本帧回退到快照/空态，流保持存活，下次刷新可恢复
+                AppLog.e("dndtimetable", "首页状态计算失败", e)
+                initialHome()
             }
-            HomeStatus(
-                dndGranted = dnd.isAccessGranted(),
-                silentNow = st.silentNow,
-                nextText = st.nextText,
-                todayCourses = todayCourses.sortedBy { it.startPeriod },
-                tomorrowCourses = tomorrowCourses.sortedBy { it.startPeriod },
-                currentCourse = st.currentCourse,
-                hasSemester = snap.s != null,
-                loaded = true,
-                refreshSeq = tick
-            )
         }
         // 整条重算链（引擎×3 + 状态计算 + 权限 IPC）放 Default 线程：主线程只收结果做组合
         .flowOn(Dispatchers.Default)
@@ -324,9 +351,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refresh() {
         refreshTick.value++
         viewModelScope.launch(Dispatchers.IO) {
-            ScheduleHelper.scheduleNext(getApplication())
-            _dndOn.value = phoneQuiet()
-            logPermissionChanges()
+            // 任何一步失败都不能让协程崩掉（否则开机/授权返回/回前台瞬间闪退）
+            runCatching { ScheduleHelper.scheduleNext(getApplication()) }
+                .onFailure { AppLog.e("dndtimetable", "刷新调度失败", it) }
+            runCatching {
+                _dndOn.value = phoneQuiet()
+                logPermissionChanges()
+            }.onFailure { AppLog.e("dndtimetable", "刷新状态失败", it) }
         }
     }
 
@@ -363,10 +394,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         AppGraph.db.courseDao().delete(c)
         AppGraph.db.courseDndRuleDao().deleteOfCourse(c.id)   // 连带清掉它的单节课免打扰规则
         refresh()
-    }
-    fun duplicateCourse(c: Course) = viewModelScope.launch {
-        AppLog.a("复制课程 ${c.name}")
-        AppGraph.db.courseDao().insert(withOnlineDefault(c).copy(id = 0, scheduleId = activeScheduleId.value)); refresh()
     }
 
     /**
@@ -554,24 +581,42 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---- 开发者模式 ----
-    fun setDevEnabled(b: Boolean) = viewModelScope.launch {
+    fun setDevEnabled(b: Boolean) = viewModelScope.launch(Dispatchers.IO) {
         AppGraph.settings.setDevEnabled(b)
         if (!b) {
             AppGraph.settings.setDevOffsetMin(0)   // 关闭时时间偏移归零，避免"看不见的模拟时间"
+            // 演示模式入口只在开发者选项里：关闭开发者模式时一并关掉，避免"关不掉、又看不到开关"
+            if (AppGraph.settings.demoMode.first()) {
+                AppGraph.settings.setDemoMode(false)
+                AppLog.a("演示模式 随开发者模式关闭")
+                runCatching { StatusNotification.update(getApplication()) }
+                CourseWidgetProvider.updateAll(getApplication())
+            }
             refresh()
         }
     }
     fun setDevOffsetMin(v: Int) = viewModelScope.launch { AppGraph.settings.setDevOffsetMin(v); refresh() }
 
-    /** 从活动课表挑一门课填模板（开发者模拟不挑时机，有课就用真实数据）。 */
+    /**
+     * 演示模式开关（开发者选项）：课程/教师/地点/作业名在显示层换成「演示课程N/教师N/演示地点N/作业N」。
+     * 只影响显示，真实数据不变；切换后立即刷新常驻通知与桌面小组件，避免它们还挂着旧名称。
+     */
+    fun setDemoMode(b: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        AppGraph.settings.setDemoMode(b)
+        AppLog.a("演示模式 ${if (b) "开启" else "关闭"}")
+        runCatching { StatusNotification.update(getApplication()) }
+        CourseWidgetProvider.updateAll(getApplication())
+        refresh()
+    }
+
+    /** 从活动课表挑一门课填模板（开发者模拟不挑时机，有课就用真实数据；演示模式下换成演示名）。 */
     private suspend fun fillWithCourse(tpl: String, useEndTime: Boolean): String {
         val periods = AppGraph.settings.getActivePeriods()
-        val c = AppGraph.db.courseDao()
-            .allCoursesOnce(ScheduleHelper.ensureDefaultSchedule())
-            .filter { it.enabled }
-            .minByOrNull { it.weekday * 100 + it.startPeriod }
-        val name = c?.name ?: "测试课程"
-        val room = c?.location ?: "测试教室"
+        val all = AppGraph.db.courseDao().allCoursesOnce(ScheduleHelper.ensureDefaultSchedule())
+        val demo = if (AppGraph.settings.demoMode.first()) DemoNames.build(all) else null
+        val c = all.filter { it.enabled }.minByOrNull { it.weekday * 100 + it.startPeriod }
+        val name = c?.let { demo?.courseName(it.name) ?: it.name } ?: "测试课程"
+        val room = c?.let { demo?.location(it.location) } ?: "测试教室"
         val t = if (c == null) "10:00" else {
             val min = if (useEndTime) periods.getOrNull(c.endPeriod - 1)?.endMin ?: 0
             else periods.getOrNull(c.startPeriod - 1)?.startMin ?: 0
@@ -658,10 +703,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val target = count.coerceIn(PeriodTable.MIN_PERIODS, PeriodTable.MAX_PERIODS)
             if (target == cur.size) { onResult(null); return@launch }
             if (target < cur.size) {
-                val conflicts = AppGraph.db.courseDao().allCoursesOnce(activeScheduleId.value)
-                    .filter { it.enabled && it.endPeriod > target }
+                val all = AppGraph.db.courseDao().allCoursesOnce(activeScheduleId.value)
+                val conflicts = all.filter { it.enabled && it.endPeriod > target }
                 if (conflicts.isNotEmpty()) {
-                    val names = conflicts.map { it.name }.distinct()
+                    // 演示模式：提示里的课程名也换成演示名（本对话框是可见文案）
+                    val demo = if (AppGraph.settings.demoMode.first()) DemoNames.build(all) else null
+                    val names = conflicts.map { demo?.courseName(it.name) ?: it.name }.distinct()
                     val shown = names.take(6).joinToString("、") + if (names.size > 6) " 等${names.size}门" else ""
                     onResult(
                         "有 ${names.size} 门课用到第 ${target + 1} 节及以后：$shown，" +

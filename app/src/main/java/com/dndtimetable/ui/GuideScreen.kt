@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Assignment
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -165,6 +166,7 @@ fun GuideIntroPage() {
         Text("「免打扰课表」按你的课表自动把手机调成静音/免打扰，下课自动恢复；课表数据只保存在本机，不联网上传。", fontSize = 14.sp)
         GuideItem(Icons.Rounded.NotificationsOff, "自动免打扰", "上课自动静音、下课恢复；首页按钮或通知栏可随时手动暂停。")
         GuideItem(Icons.Rounded.DateRange, "课表管理", "周网格查看课程，支持 AI 生成、Excel/CSV、文字导入与手动录入。")
+        GuideItem(Icons.AutoMirrored.Rounded.Assignment, "学习通作业", "登录学习通后可查看作业清单，在应用内作答、提交与归档，不再来回切浏览器。")
         GuideItem(Icons.Rounded.NotificationsActive, "上下课提醒", "课前提醒、课间休息通知、上课期间常驻状态通知。")
         GuideItem(Icons.Rounded.Home, "桌面小组件", "把小组件放到桌面，不用打开 App 也能看到当前/下一节课。")
         Text("接下来 3 步准备好课表，大约 2 分钟。", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)

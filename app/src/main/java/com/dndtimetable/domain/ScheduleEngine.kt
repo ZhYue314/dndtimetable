@@ -35,8 +35,6 @@ object ScheduleEngine {
 
     data class NoticeEvent(val timeMillis: Long, val kind: NoticeKind)
 
-    const val NOTICE_LEAD_MS = 20 * 60 * 1000L     // 兼容保留（默认提前20分钟）
-
     /** 法定节假日已播种进特殊日期表（LegalHolidays + ScheduleHelper），引擎只认表。 */
 
     // ---------- 学期锚点与周次 ----------

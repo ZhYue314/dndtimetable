@@ -9,7 +9,6 @@ import com.dndtimetable.data.prefs.Period
 import com.dndtimetable.data.prefs.PeriodRule
 import com.dndtimetable.data.prefs.PeriodTable
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 

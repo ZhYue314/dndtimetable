@@ -64,6 +64,23 @@ object HomeworkList {
     /** 一排文案里的可能格式：绝对日期（2026-10-25 23:59 / 2026/10/25 / 2026年10月25日）。 */
     private val ABS_DATE = Regex("""(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:\s+(\d{1,2}):(\d{2}))?""")
 
+    // 以下正则/格式化器原先每次调用都 new：分组排序（O(n log n) 次比较）与每行渲染都会放大成上千个对象，提前编译复用。
+    private val RE_REMAIN_DAYS = Regex("""(\d+)\s*天""")
+    private val RE_REMAIN_HOURS = Regex("""(\d+)\s*小时""")
+    private val RE_REMAIN_MINUTES = Regex("""(\d+)\s*分""")
+    private val RE_COURSE_BRACKETS = Regex("""[（(【\[][^）)】\]]*[）)】\]]""")
+    private val RE_COURSE_PUNCT = Regex("""[《》\s·・,，.。:：;；!！?？'"“”‘’—\-_/\\|]""")
+    private val RE_COURSE_ELLIPSIS = Regex("""[.…]+$""")
+    private val FMT_MD_HM = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+    private val FMT_YMD_HM = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+    /** Collator 非线程安全：分组排序可能在组合期/后台线程调用，按线程缓存一份，避免每次比较都 getInstance。 */
+    private val COURSE_NAME_COLLATOR = object : ThreadLocal<java.text.Collator>() {
+        override fun initialValue(): java.text.Collator =
+            java.text.Collator.getInstance(java.util.Locale.CHINA).apply {
+                strength = java.text.Collator.PRIMARY
+            }
+    }
+
     /**
      * 解析 WebView `evaluateJavascript` 的回调值。
      * 注意：JS 里 `JSON.stringify(list)` 返回的是字符串，回调值会被再编码一层（形如 `"[{...}]"`），
@@ -174,9 +191,7 @@ object HomeworkList {
      * 非中文/相同拼音再按原字符串；比较器每次新建（`Collator` 非线程安全）。
      */
     fun compareCourseNames(a: String, b: String): Int = runCatching {
-        val collator = java.text.Collator.getInstance(java.util.Locale.CHINA).apply {
-            strength = java.text.Collator.PRIMARY
-        }
+        val collator = COURSE_NAME_COLLATOR.get()!!
         val r = collator.compare(a, b)
         if (r != 0) r else a.compareTo(b)
     }.getOrDefault(a.compareTo(b))
@@ -184,13 +199,6 @@ object HomeworkList {
     /** 按首字母（中文拼音）排序一份课程名列表（M108，供「已归档」等列表复用）。 */
     fun sortCourseNames(names: Collection<String>): List<String> =
         names.toList().sortedWith(Comparator { a, b -> compareCourseNames(a, b) })
-
-    /** 未完成且截止时间已过（含「已过期/已截止/已结束」文案与过去的绝对日期）。 */
-    fun isExpired(item: HomeworkItem, nowMs: Long): Boolean {
-        if (item.finished) return false
-        val rem = remainingMinutes(item.leftTime, nowMs) ?: return false
-        return rem < 0
-    }
 
     /**
      * 由「剩余时间」文案推算展示用截止时间（精确到分钟）。
@@ -202,11 +210,7 @@ object HomeworkList {
         return runCatching {
             val due = Instant.ofEpochMilli(nowMs + rem * 60_000L).atZone(zone)
             val nowYear = Instant.ofEpochMilli(nowMs).atZone(zone).year
-            val fmt = if (due.year == nowYear) {
-                DateTimeFormatter.ofPattern("MM-dd HH:mm")
-            } else {
-                DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
-            }
+            val fmt = if (due.year == nowYear) FMT_MD_HM else FMT_YMD_HM
             due.format(fmt)
         }.getOrNull()
     }
@@ -217,9 +221,9 @@ object HomeworkList {
      */
     fun normalizeCourse(name: String): String {
         var s = name.trim()
-        s = s.replace(Regex("""[（(【\[][^）)】\]]*[）)】\]]"""), "")
-        s = s.replace(Regex("""[《》\s·・,，.。:：;；!！?？'"“”‘’—\-_/\\|]"""), "")
-        s = s.replace(Regex("""[.…]+$"""), "")
+        s = s.replace(RE_COURSE_BRACKETS, "")
+        s = s.replace(RE_COURSE_PUNCT, "")
+        s = s.replace(RE_COURSE_ELLIPSIS, "")
         return s.lowercase()
     }
 
@@ -247,9 +251,9 @@ object HomeworkList {
 
         var minutes = 0
         var matched = false
-        Regex("""(\d+)\s*天""").find(text)?.let { minutes += it.groupValues[1].toInt() * 1440; matched = true }
-        Regex("""(\d+)\s*小时""").find(text)?.let { minutes += it.groupValues[1].toInt() * 60; matched = true }
-        Regex("""(\d+)\s*分""").find(text)?.let { minutes += it.groupValues[1].toInt(); matched = true }
+        RE_REMAIN_DAYS.find(text)?.let { minutes += it.groupValues[1].toInt() * 1440; matched = true }
+        RE_REMAIN_HOURS.find(text)?.let { minutes += it.groupValues[1].toInt() * 60; matched = true }
+        RE_REMAIN_MINUTES.find(text)?.let { minutes += it.groupValues[1].toInt(); matched = true }
         return if (matched) minutes else null
     }
 
@@ -389,26 +393,60 @@ object HomeworkWorksCacheCodec {
  */
 object PcHomeworkParser {
 
-    private fun attr(tag: String, name: String): String? {
+    // 解析热路径上的正则/属性正则全部提前编译：原先每条 <li>/每门课都会 new 数个 Regex（一次列表解析上千个对象）。
+    private val ATTR_REGEX_CACHE =
+        java.util.concurrent.ConcurrentHashMap<String, Triple<Regex, Regex, Regex>>()
+    private val RE_TITLE_60 = Regex("""title="([^"]{2,60})"""")
+    private val RE_TITLE_40 = Regex("""title="([^"]{2,40})"""")
+    private val RE_ANCHOR = Regex(
+        """<a\b([^>]*)>([\s\S]*?)</a>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+    private val RE_COURSE_ID = Regex("""courseid=(\d+)""", RegexOption.IGNORE_CASE)
+    private val RE_CLAZZ_ID = Regex("""clazzid=(\d+)""", RegexOption.IGNORE_CASE)
+    private val RE_INPUT = Regex("""<input\b([^>]*)>""", RegexOption.IGNORE_CASE)
+    private val RE_LI = Regex(
+        """<li\b([^>]*)>([\s\S]*?)</li>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+    private val RE_REMAIN_DHM = Regex("""剩余\s*[\d ]+\s*天(?:[\d ]+小时)?(?:[\d ]+分)?""")
+    private val RE_REMAIN_HM = Regex("""剩余\s*[\d ]+小时(?:[\d ]+分)?""")
+    private val RE_ABS_DATE = Regex("""\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2})?""")
+    private val RE_LOGIN_TITLE = Regex("""<title>\s*登录""")
+    private val RE_SCRIPT = Regex("""<script[\s\S]*?</script>""", RegexOption.IGNORE_CASE)
+    private val RE_STYLE = Regex("""<style[\s\S]*?</style>""", RegexOption.IGNORE_CASE)
+    private val RE_TAG = Regex("<[^>]*>")
+    private val RE_WS = Regex("""\s+""")
+
+    private fun attrRegex(name: String): Triple<Regex, Regex, Regex> = ATTR_REGEX_CACHE.getOrPut(name) {
         val n = Regex.escape(name)
-        Regex("""\b$n\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE).find(tag)?.let { return it.groupValues[1] }
-        Regex("""\b$n\s*=\s*'([^']*)'""", RegexOption.IGNORE_CASE).find(tag)?.let { return it.groupValues[1] }
-        Regex("""\b$n\s*=\s*([^\s>]+)""", RegexOption.IGNORE_CASE).find(tag)?.let { return it.groupValues[1] }
+        Triple(
+            Regex("""\b$n\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE),
+            Regex("""\b$n\s*=\s*'([^']*)'""", RegexOption.IGNORE_CASE),
+            Regex("""\b$n\s*=\s*([^\s>]+)""", RegexOption.IGNORE_CASE)
+        )
+    }
+
+    private fun attr(tag: String, name: String): String? {
+        val (dq, sq, bare) = attrRegex(name)
+        dq.find(tag)?.let { return it.groupValues[1] }
+        sq.find(tag)?.let { return it.groupValues[1] }
+        bare.find(tag)?.let { return it.groupValues[1] }
         return null
     }
 
     /** HTML → 纯文本（去脚本/样式/标签、解常用实体、压缩空白）。 */
     fun htmlToText(html: String): String = html
-        .replace(Regex("""<script[\s\S]*?</script>""", RegexOption.IGNORE_CASE), " ")
-        .replace(Regex("""<style[\s\S]*?</style>""", RegexOption.IGNORE_CASE), " ")
-        .replace(Regex("<[^>]*>"), " ")
+        .replace(RE_SCRIPT, " ")
+        .replace(RE_STYLE, " ")
+        .replace(RE_TAG, " ")
         .replace("&nbsp;", " ")
         .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
-        .replace(Regex("""\s+"""), " ")
+        .replace(RE_WS, " ")
         .trim()
 
     /**
@@ -432,26 +470,20 @@ object PcHomeworkParser {
             val enc = attr(chunk, "enc").orEmpty()
             var name = attr(chunk, "title")?.takeIf { it.isNotBlank() } ?: ""
             if (name.isBlank()) {
-                name = Regex("""title="([^"]{2,60})"""")
+                name = RE_TITLE_60
                     .findAll(chunk).map { it.groupValues[1].trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
             }
             if (name.isBlank()) continue
             out += PcCourse(courseId, classId, name, cpi, enc)
         }
         // 模板 2：旧版课程列表链接
-        val anchor = Regex(
-            """<a\b([^>]*)>([\s\S]*?)</a>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        )
-        for (m in anchor.findAll(html)) {
+        for (m in RE_ANCHOR.findAll(html)) {
             val attrs = m.groupValues[1]
             val inner = m.groupValues[2]
             val url = attr(attrs, "href") ?: attr(attrs, "data-url") ?: continue
             if (url.isBlank()) continue
-            val courseId = Regex("""courseid=(\d+)""", RegexOption.IGNORE_CASE)
-                .find(url)?.groupValues?.get(1) ?: continue
-            val classId = Regex("""clazzid=(\d+)""", RegexOption.IGNORE_CASE)
-                .find(url)?.groupValues?.get(1) ?: continue
+            val courseId = RE_COURSE_ID.find(url)?.groupValues?.get(1) ?: continue
+            val classId = RE_CLAZZ_ID.find(url)?.groupValues?.get(1) ?: continue
             if (out.any { it.courseId == courseId && it.classId == classId }) continue
             var name = attr(attrs, "title")?.takeIf { it.isNotBlank() }
                 ?: attr(attrs, "data-title")?.takeIf { it.isNotBlank() }
@@ -461,7 +493,7 @@ object PcHomeworkParser {
                     (m.range.first - 300).coerceAtLeast(0),
                     (m.range.last + 300).coerceAtMost(html.length)
                 )
-                name = Regex("""title="([^"]{2,40})"""")
+                name = RE_TITLE_40
                     .findAll(win)
                     .map { it.groupValues[1].trim() }
                     .firstOrNull { it.isNotBlank() && it != "课程" && it != "进入课程" }
@@ -476,8 +508,7 @@ object PcHomeworkParser {
     /** 课程主页 HTML → 隐藏字段（`cpi` / `workEnc` / `enc` 等）。 */
     fun parseHiddenInputs(html: String): Map<String, String> {
         val out = LinkedHashMap<String, String>()
-        val inputs = Regex("""<input\b([^>]*)>""", RegexOption.IGNORE_CASE)
-        for (m in inputs.findAll(html)) {
+        for (m in RE_INPUT.findAll(html)) {
             val attrs = m.groupValues[1]
             if (!attr(attrs, "type").equals("hidden", ignoreCase = true)) continue
             val name = attr(attrs, "name")?.trim().orEmpty()
@@ -490,11 +521,7 @@ object PcHomeworkParser {
     /** 作业列表 HTML 片段 → 作业（`<li data="…work/task?…" aria-label="作业名 ; 状态">`）。 */
     fun parseWorkList(html: String): List<PcWork> {
         val out = ArrayList<PcWork>()
-        val lis = Regex(
-            """<li\b([^>]*)>([\s\S]*?)</li>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        )
-        for (m in lis.findAll(html)) {
+        for (m in RE_LI.findAll(html)) {
             val attrs = m.groupValues[1]
             val inner = m.groupValues[2]
             val raw = (attr(attrs, "data") ?: attr(attrs, "data-url") ?: attr(attrs, "data-href"))
@@ -508,12 +535,9 @@ object PcHomeworkParser {
             if (title.isBlank()) continue
             val status = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
                 ?: listOf("待批阅", "未完成", "未交", "已完成").firstOrNull { text.contains(it) }.orEmpty()
-            val leftTime = Regex("""剩余\s*[\d ]+\s*天(?:[\d ]+小时)?(?:[\d ]+分)?""")
-                .find(text)?.value
-                ?: Regex("""剩余\s*[\d ]+小时(?:[\d ]+分)?""")
-                    .find(text)?.value
-                ?: Regex("""\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2})?""")
-                    .find(text)?.value
+            val leftTime = RE_REMAIN_DHM.find(text)?.value
+                ?: RE_REMAIN_HM.find(text)?.value
+                ?: RE_ABS_DATE.find(text)?.value
                 ?: ""
             out += PcWork(title = title, status = status, leftTime = leftTime, raw = raw, rowText = text)
         }
@@ -523,5 +547,5 @@ object PcHomeworkParser {
     /** 响应体是否学习通登录页（会话失效时课程/作业页面会被跳到登录）。 */
     fun isLoginPage(html: String): Boolean =
         html.contains("passport2.chaoxing.com") || html.contains("fanyalogin") ||
-            Regex("""<title>\s*登录""").containsMatchIn(html)
+            RE_LOGIN_TITLE.containsMatchIn(html)
 }

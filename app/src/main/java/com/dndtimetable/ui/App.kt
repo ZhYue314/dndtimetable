@@ -5,11 +5,6 @@ package com.dndtimetable.ui
 import com.dndtimetable.system.AppLog
 
 import android.Manifest
-import android.appwidget.AppWidgetManager
-import android.app.PendingIntent
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -25,163 +20,46 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Assignment
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DateRange
-import androidx.compose.material.icons.rounded.Email
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.NotificationsOff
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.LocalTextStyle
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.MultiChoiceSegmentedButtonRow
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Text
-import androidx.compose.material3.TimePicker
-import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.colorResource
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import com.dndtimetable.MainActivity
-import com.dndtimetable.R
-import com.dndtimetable.data.BackupCodec
 import com.dndtimetable.data.db.Course
-import com.dndtimetable.data.db.DndPolicy
 import com.dndtimetable.data.db.Semester
-import com.dndtimetable.data.db.SpecialDate
-import com.dndtimetable.data.db.SpecialDateType
 import com.dndtimetable.data.db.WeekType
-import com.dndtimetable.data.prefs.Period
-import com.dndtimetable.data.prefs.PeriodRule
-import com.dndtimetable.data.prefs.PeriodTable
-import com.dndtimetable.data.prefs.DndConfig
-import com.dndtimetable.data.prefs.DndConfigCode
-import com.dndtimetable.data.prefs.SettingsStore
 import com.dndtimetable.di.AppGraph
-import com.dndtimetable.domain.ScheduleEngine
-import com.dndtimetable.domain.courseTimeText
-import com.dndtimetable.importx.ImportPrompts
-import com.dndtimetable.importx.TemplateExporter
-import com.dndtimetable.importx.TextImporter
-import com.dndtimetable.importx.XlsxImporter
-import com.dndtimetable.scheduling.AlarmScheduler
-import com.dndtimetable.system.CalendarImport
-import com.dndtimetable.system.CrashLog
-import com.dndtimetable.system.DevClock
-import com.dndtimetable.system.RomFamily
-import com.dndtimetable.system.detectRomFamily
-import com.dndtimetable.system.openAutoStartSettings
-import com.dndtimetable.system.openBatterySettings
-import com.dndtimetable.widget.CourseWidgetProvider
 import java.io.File
-import java.time.LocalDate
-import java.time.LocalTime
-import java.time.ZoneId
-import java.time.format.TextStyle
-import java.util.Locale
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 sealed class Screen {
     object Home : Screen()
@@ -202,7 +80,24 @@ sealed class Screen {
 }
 
 /** 顶级页顺序 = 底部导航顺序（作业在首页左侧）；切页/滑动方向都按这个顺序。 */
-private val TopTabs: List<Screen> = listOf(Screen.Homework, Screen.Home, Screen.Courses, Screen.Settings)
+internal val TopTabs: List<Screen> = listOf(Screen.Homework, Screen.Home, Screen.Courses, Screen.Settings)
+
+// 四种转场规格预建为常量：原先每次转场都在 transitionSpec 里 new 6 个 tween + 4 个 slide，转场期间新旧两屏同时组合。
+private val TRANS_TOP_FORWARD: ContentTransform =
+    (slideInHorizontally(tween(280)) { w -> w } + fadeIn(tween(180))) togetherWith
+        (slideOutHorizontally(tween(280)) { w -> -w / 3 } + fadeOut(tween(160)))
+
+private val TRANS_TOP_BACK: ContentTransform =
+    (slideInHorizontally(tween(280)) { w -> -w } + fadeIn(tween(180))) togetherWith
+        (slideOutHorizontally(tween(280)) { w -> w / 3 } + fadeOut(tween(160)))
+
+private val TRANS_PUSH: ContentTransform =
+    (slideInHorizontally(tween(260)) { w -> -w / 4 } + fadeIn(tween(180))) togetherWith
+        (slideOutHorizontally(tween(260)) { w -> w } + fadeOut(tween(160)))
+
+private val TRANS_POP: ContentTransform =
+    (slideInHorizontally(tween(260)) { w -> w } + fadeIn(tween(180))) togetherWith
+        (slideOutHorizontally(tween(260)) { w -> -w / 4 } + fadeOut(tween(160)))
 
 /**
  * 页面转场：
@@ -213,19 +108,9 @@ private fun screenTransition(initial: Screen, target: Screen): ContentTransform 
     val i = TopTabs.indexOf(initial)
     val j = TopTabs.indexOf(target)
     return when {
-        i >= 0 && j >= 0 -> {
-            val forward = j > i
-            (slideInHorizontally(tween(280)) { w -> if (forward) w else -w } + fadeIn(tween(180))) togetherWith
-                (slideOutHorizontally(tween(280)) { w -> if (forward) -w / 3 else w / 3 } + fadeOut(tween(160)))
-        }
-        i < 0 && j >= 0 -> {
-            (slideInHorizontally(tween(260)) { w -> -w / 4 } + fadeIn(tween(180))) togetherWith
-                (slideOutHorizontally(tween(260)) { w -> w } + fadeOut(tween(160)))
-        }
-        else -> {
-            (slideInHorizontally(tween(260)) { w -> w } + fadeIn(tween(180))) togetherWith
-                (slideOutHorizontally(tween(260)) { w -> -w / 4 } + fadeOut(tween(160)))
-        }
+        i >= 0 && j >= 0 -> if (j > i) TRANS_TOP_FORWARD else TRANS_TOP_BACK
+        i < 0 && j >= 0 -> TRANS_PUSH
+        else -> TRANS_POP
     }
 }
 
@@ -280,9 +165,6 @@ fun App(
     val settingsScroll = rememberScrollState()   // 设置页滚动位置：跨二级页返回时保持
     val guideSeen by vm.guideSeen.collectAsState()
     val appContext = LocalContext.current
-    var crashText by remember { mutableStateOf<String?>(null) }
-    // 上次崩溃留的日志：启动弹一次，复制或关闭即删除
-    LaunchedEffect(Unit) { crashText = CrashLog.read(appContext) }
     // 操作日志：记录每次页面跳转（来源 → 目标），导出日志可完整还原浏览路径
     LaunchedEffect(Unit) {
         var prev: Screen? = null
@@ -483,195 +365,7 @@ fun App(
         }
     }
 
-    // 更新弹窗：正式/测试两源合并出 0~2 个候选（按版本降序），两个时单选切换、按钮跟随选中项。
-    // 关闭语义：「关闭」/点外面 = 仅本次（不屏蔽，下次检查/启动照弹）；「跳过此版本」才写屏蔽集合。
-    // updHidden 按 checkSeq 记忆：每次 checkUpdate 递增 → 手动点「检查更新」弹窗重新出现。
-    // 没看完引导（guideSeen=false）时屏蔽记录不生效，每次启动照弹（与引导同一套"没看完再进"逻辑）。
-    val up by vm.updateState.collectAsState()
-    val updDismissed by vm.updateDismissed.collectAsState()
-    var updHidden by remember(up.checkSeq) { mutableStateOf(false) }
-    val shownOptions = if (!guideSeen) up.options else up.options.filterNot { it.version in updDismissed }
-    var updSelected by remember { mutableStateOf<String?>(null) }
-    val selectedOpt = shownOptions.find { it.version == updSelected } ?: shownOptions.firstOrNull()
-    // 下载期间弹窗保持打开并显示进度条；完成/失败后在 onDone 里关闭再拉起安装器
-    val downloading = up.phase == UpdatePhase.DOWNLOADING
-    if ((up.phase == UpdatePhase.READY || downloading) && !updHidden && selectedOpt != null) {
-        AlertDialog(
-            onDismissRequest = { if (!downloading) updHidden = true },   // 下载中不允许点外面关闭
-            title = { Text(if (downloading) "正在下载更新" else "发现新版本") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("当前版本 v${up.current ?: "?"}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    shownOptions.forEach { opt ->
-                        val sel = opt.version == selectedOpt.version
-                        Row(
-                            Modifier.fillMaxWidth().clickable(enabled = !downloading) { updSelected = opt.version },
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (shownOptions.size > 1) {
-                                RadioButton(selected = sel, onClick = { updSelected = opt.version }, enabled = !downloading)
-                            }
-                            Text(
-                                "v${opt.version}（${if (opt.isTest) "测试版" else "正式版"}）",
-                                fontSize = 14.sp,
-                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                    HorizontalDivider()
-                    Text(
-                        selectedOpt.notes ?: "（本次更新暂无更新说明）",
-                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (downloading) {
-                        Spacer(Modifier.height(4.dp))
-                        val p = up.progress
-                        if (p != null) {
-                            LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().height(6.dp))
-                            Text(
-                                "下载中 ${(p * 100).toInt()}%",
-                                fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        } else {
-                            LinearProgressIndicator(Modifier.fillMaxWidth().height(6.dp))
-                            Text("下载中…", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !downloading,
-                    onClick = {
-                        AppLog.a("更新弹窗 点击更新 ${selectedOpt.version}")
-                        vm.downloadUpdate(selectedOpt) { f ->
-                            updHidden = true
-                            if (f != null) installApk(appContext, f)
-                        }
-                    }
-                ) { Text(if (downloading) "更新中…" else "更新 v${selectedOpt.version}") }
-            },
-            dismissButton = {
-                Row {
-                    // 跳过 = 屏蔽本次展示的版本（更新版本出现后重新提示）
-                    TextButton(
-                        enabled = !downloading,
-                        onClick = {
-                            updHidden = true
-                            vm.dismissUpdate(shownOptions.map { it.version })
-                        }
-                    ) { Text("跳过此版本") }
-                    // 关闭 = 仅本次
-                    TextButton(enabled = !downloading, onClick = { updHidden = true }) { Text("关闭") }
-                }
-            }
-        )
-    }
-
-    crashText?.let { text ->
-        AlertDialog(
-            onDismissRequest = { CrashLog.clear(appContext); crashText = null },
-            title = { Text("上次运行异常退出") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("复制下面的信息发给作者可帮忙定位；关闭后不再提示。", fontSize = 12.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Text(text.take(6000), fontSize = 11.sp)
-                }
-            },
-            confirmButton = {
-                TextButton({
-                    val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("dndtimetable crash", text))
-                    CrashLog.clear(appContext); crashText = null
-                }) { Text("复制并关闭") }
-            },
-            dismissButton = { TextButton({ CrashLog.clear(appContext); crashText = null }) { Text("关闭") } }
-        )
-    }
-}
-
-/** 悬浮底部导航：胶囊 + 项目同款 14dp 圆角方形选中块（覆盖图标与文字）。 */
-@Composable
-private fun FloatingNavBar(selected: Screen, onSelect: (Screen) -> Unit, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier.fillMaxWidth().height(58.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 2.dp,
-        shadowElevation = 8.dp
-    ) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val itemWidth = maxWidth / TopTabs.size
-            val selectedIndex = TopTabs.indexOf(selected).coerceAtLeast(0)
-            // 选中块单实例：切换 tab 时平滑滑到目标区间（底栏滑动切页也跟着滑）
-            val indicatorOffset by animateDpAsState(
-                targetValue = itemWidth * selectedIndex,
-                animationSpec = tween(260, easing = FastOutSlowInEasing),
-                label = "navIndicator"
-            )
-            // 四边留白一致（各 4dp）：选中块略小于胶囊，且不贴左/右/上/下任何一边
-            Box(
-                Modifier.offset(x = indicatorOffset)
-                    .width(itemWidth)
-                    .fillMaxHeight()
-                    .padding(4.dp)
-                    .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(14.dp))
-            )
-            val latest = rememberUpdatedState(selected)
-            Row(
-                Modifier.fillMaxSize().pointerInput(itemWidth) {
-                    // 底栏横向滑动切页：手指在哪个 tab 区间就切到哪个
-                    detectHorizontalDragGestures(
-                        onDragStart = {},
-                        onDragEnd = {}
-                    ) { change, _ ->
-                        val idx = (change.position.x / itemWidth.toPx()).toInt()
-                            .coerceIn(0, TopTabs.lastIndex)
-                        val target = TopTabs[idx]
-                        if (target != latest.value) onSelect(target)
-                    }
-                },
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TopTabs.forEach { tab ->
-                    val sel = tab == selected
-                    Box(
-                        Modifier.weight(1f).fillMaxHeight().clickable { onSelect(tab) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                tabIcon(tab), contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = if (sel) MaterialTheme.colorScheme.onSecondaryContainer
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                tabLabel(tab), fontSize = 10.sp,
-                                color = if (sel) MaterialTheme.colorScheme.onSecondaryContainer
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun tabLabel(tab: Screen): String = when (tab) {
-    Screen.Homework -> "作业"
-    Screen.Home -> "首页"
-    Screen.Courses -> "课表"
-    else -> "设置"
-}
-
-private fun tabIcon(tab: Screen): ImageVector = when (tab) {
-    Screen.Homework -> Icons.AutoMirrored.Rounded.Assignment
-    Screen.Home -> Icons.Rounded.Home
-    Screen.Courses -> Icons.Rounded.DateRange
-    else -> Icons.Rounded.Settings
+    // 更新弹窗 / 崩溃弹窗：各自独立 composable（状态与 collect 都在 AppDialogs 内，App() 顶层不读取更新状态）
+    AppUpdateDialogs(vm, guideSeen)
+    AppCrashDialog()
 }

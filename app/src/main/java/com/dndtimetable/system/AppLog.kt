@@ -99,6 +99,7 @@ object AppLog {
      */
     fun a(msg: String) {
         Log.i(ACTION_TAG, msg)
+        if (level == Level.OFF) return   // 关闭档位：不落盘就不再截断分配（logcat 照常）
         rec('A', ACTION_TAG, msg.take(MAX_MSG), force = true)
     }
 
@@ -142,8 +143,10 @@ object AppLog {
         )
     }
 
-    private fun tsText(tsMs: Long): String =
-        SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(Date(tsMs))
+    /** 落盘时间戳格式化器：SimpleDateFormat 非线程安全，这里只在 [io] 单线程里用，缓存一份避免每行 new。 */
+    private val tsFormat = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+
+    private fun tsText(tsMs: Long): String = tsFormat.format(Date(tsMs))
 
     /**
      * 导出为 Markdown（完整原文）：标题 + 设备/版本信息 + 导出时间/区间 + 日志代码块（```log 围栏）。

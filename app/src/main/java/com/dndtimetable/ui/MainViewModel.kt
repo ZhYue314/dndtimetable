@@ -4,20 +4,15 @@ import com.dndtimetable.system.AppLog
 
 import android.app.Application
 import android.app.NotificationManager
-import android.content.Context
 import android.media.AudioManager
-import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.room.withTransaction
-import com.dndtimetable.data.BackupCodec
 import com.dndtimetable.data.db.Course
 import com.dndtimetable.data.db.CourseDndRule
 import com.dndtimetable.data.db.DndPolicy
 import com.dndtimetable.data.db.Semester
 import com.dndtimetable.data.db.SpecialDate
-import com.dndtimetable.data.db.WeekType
 import com.dndtimetable.data.prefs.Period
 import com.dndtimetable.data.prefs.PeriodRule
 import com.dndtimetable.data.prefs.PeriodTable
@@ -26,34 +21,24 @@ import com.dndtimetable.data.prefs.DndConfig
 import com.dndtimetable.data.prefs.DndConfigCode
 import com.dndtimetable.data.prefs.HomeSnapshot
 import com.dndtimetable.di.AppGraph
-import com.dndtimetable.system.DevClock
 import com.dndtimetable.domain.HolidayRemote
-import com.dndtimetable.domain.IcsExport
 import com.dndtimetable.domain.LegalHolidays
 import com.dndtimetable.domain.ScheduleEngine
 import com.dndtimetable.domain.computeStatus
-import com.dndtimetable.importx.TextImporter
-import com.dndtimetable.importx.WebTableParser
-import com.dndtimetable.importx.XlsxImporter
 import com.dndtimetable.notify.StatusNotification
 import com.dndtimetable.scheduling.AlarmScheduler
 import com.dndtimetable.scheduling.ScheduleHelper
-import com.dndtimetable.system.CalendarImport
 import com.dndtimetable.system.DndController
 import com.dndtimetable.system.DndStateStore
 import com.dndtimetable.system.HolidayFetcher
 import com.dndtimetable.system.MediaKeepalive
 import com.dndtimetable.system.SilentExecutor
-import com.dndtimetable.system.UpdateChecker
 import com.dndtimetable.widget.CourseWidgetProvider
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -67,30 +52,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-data class HomeStatus(
-    val dndGranted: Boolean,
-    val silentNow: Boolean,
-    val nextText: String?,
-    val todayCourses: List<Course>,
-    val tomorrowCourses: List<Course> = emptyList(),
-    val currentCourse: String?,
-    val hasSemester: Boolean,
-    val loaded: Boolean = false,
-    /** 刷新序号：refresh() 递增，使状态在权限等非 Flow 数据变化时也重发（StateFlow 按 equals 去重）。 */
-    val refreshSeq: Int = 0
-)
-
-private data class Snapshot(
-    val c: List<Course>, val s: Semester?, val sp: List<SpecialDate>,
-    val rules: List<CourseDndRule>, val pre: Int = 0, val post: Int = 0
-)
-
-/** 首页按钮是否应「开启」：按钮 = 本 App 静音会话开关——无会话→打开（按设置模式），有会话→关闭（自动判定保留/不保留）。 */
-internal fun toggleShouldStart(sessionActive: Boolean): Boolean = !sessionActive
-
-/** 应用内更新阶段。 */
-enum class UpdatePhase { IDLE, CHECKING, READY, LATEST, FAILED, DOWNLOADING }
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -120,180 +81,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 更新弹窗的一个候选（0~2 个：正式/测试各一，按版本降序）。 */
-    data class UpdateOption(
-        val version: String,
-        /** 更新说明（弹窗展示；拉取失败为 null）。 */
-        val notes: String? = null,
-        /** 来源仓库（构造下载地址、补拉说明、日志用）。 */
-        val repo: String = UpdateChecker.REPO,
-        val isTest: Boolean = false,
-        /** 清单给的 APK 大小/哈希（下载后校验，GitHub 源没有则为 null）。 */
-        val size: Long? = null,
-        val sha256: String? = null
-    )
-
-    /** 应用更新检查状态（启动延时静默查；有新版本弹更新窗，关于页「检查更新」行展示并触发下载安装）。 */
-    data class UpdateState(
-        val phase: UpdatePhase = UpdatePhase.IDLE,
-        /** 当前已安装版本（弹窗展示"当前版本"）。 */
-        val current: String? = null,
-        val options: List<UpdateOption> = emptyList(),
-        /** 检查序号：每次 checkUpdate 递增。弹窗按它重置"本次已关闭"——手动点检查更新能重新弹。 */
-        val checkSeq: Int = 0,
-        /** 下载进度 0f..1f（仅 DOWNLOADING 阶段有意义；服务器没给总大小时为 null → 显示不确定进度条）。 */
-        val progress: Float? = null
-    )
-
-    private val _updateState = MutableStateFlow(UpdateState())
+    internal val _updateState = MutableStateFlow(UpdateState())
     val updateState: StateFlow<UpdateState> = _updateState
 
-    /**
-     * 三项权限的 UI 快照：refresh()（每次 onResume / 授权返回必走）统一重查后下发。
-     * 各权限页直接收集它，不再在组合里各自 checkSelfPermission——授权返回刷新有日志保证，状态必达。
-     */
-    data class PermUi(val dnd: Boolean = false, val exact: Boolean = false, val notif: Boolean = false)
     private val _perm = MutableStateFlow(PermUi())
     val perm: StateFlow<PermUi> = _perm
 
     /** 更新弹窗点「关闭」记录的版本集合：集合内的版本不再提示，更新的版本出现后重新提示。 */
     val updateDismissed: StateFlow<Set<String>> = AppGraph.settings.updateDismissed
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
-    fun dismissUpdate(versions: List<String>) {
-        if (versions.isEmpty()) return
-        AppLog.a("关闭更新弹窗 版本 ${versions.joinToString()}（不再提示）")
-        viewModelScope.launch { AppGraph.settings.addUpdateDismissed(versions) }
-    }
-
-    /** 清除跳过记录并立即重查（checkSeq+1 重置弹窗隐藏态）：被「跳过此版本」屏蔽的版本重新可弹。 */
-    fun clearDismissedUpdates() {
-        AppLog.a("清除更新跳过记录")
-        viewModelScope.launch {
-            AppGraph.settings.clearUpdateDismissed()
-            checkUpdate()
-        }
-    }
 
     /** 获取测试版（开发者模式开关，独立于 devEnabled）：开启后更新检查同时查测试仓库。 */
     val betaOptIn: StateFlow<Boolean> = AppGraph.settings.betaOptIn
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
-    fun setBetaOptIn(b: Boolean) = viewModelScope.launch {
-        AppLog.a("获取测试版 $b")
-        AppGraph.settings.setBetaOptIn(b)
-        checkUpdate()   // 切换通道立即重查：弹窗/关于页马上反映新候选
-    }
 
     /** 作业页渲染层（M94 实验 → M95 默认硬件）：本机实测硬件层可用、滚动更顺；白屏时在开发者选项关掉。 */
     val hwAccelWeb: StateFlow<Boolean> = AppGraph.settings.hwAccelWeb
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
-    fun setHwAccelWeb(b: Boolean) = viewModelScope.launch {
-        AppLog.a("作业页硬件加速 $b")
-        AppGraph.settings.setHwAccelWeb(b)
-    }
-
-    fun checkUpdate() {
-        if (_updateState.value.phase == UpdatePhase.CHECKING) return
-        val seq = _updateState.value.checkSeq + 1
-        _updateState.value = UpdateState(UpdatePhase.CHECKING, _updateState.value.current, checkSeq = seq)
-        AppLog.a("检查更新")
-        viewModelScope.launch {
-            val app = getApplication<Application>()
-            val current = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }
-                .getOrNull() ?: "?"
-            // 必须直读 DataStore：betaOptIn 是 stateIn 占位初值 false，没人订阅过时 .value 不可信
-            val beta = runCatching { AppGraph.settings.betaOptIn.first() }.getOrDefault(false)
-            // 两通道并行查：清单（Pages）优先、失败回落 GitHub 双源；弹窗不串行等两次网络
-            val (official, test) = coroutineScope {
-                val o = async(Dispatchers.IO) {
-                    UpdateChecker.fetchManifest() ?: UpdateChecker.fetchLatest()
-                }
-                val t = if (beta) async(Dispatchers.IO) {
-                    UpdateChecker.fetchManifest(test = true) ?: UpdateChecker.fetchLatest(UpdateChecker.TEST_REPO)
-                } else null
-                o.await() to t?.await()
-            }
-            val picked = UpdateChecker.pickOptions(official, test, current)
-            // 立即落 READY（源 2 自带说明、源 1 无说明也先弹）：弹窗不等更新说明
-            var opts = picked.map {
-                UpdateOption(it.version, it.notes, it.repo, it.isTest, it.size, it.sha256)
-            }
-            _updateState.value = when {
-                official == null && test == null -> UpdateState(UpdatePhase.FAILED, current, checkSeq = seq)
-                opts.isEmpty() -> UpdateState(UpdatePhase.LATEST, current, checkSeq = seq)
-                else -> UpdateState(UpdatePhase.READY, current, opts, seq)
-            }
-            AppLog.a(
-                "检查更新结果 ${_updateState.value.phase} 当前=$current 测试通道=$beta " +
-                    "候选=[${opts.joinToString { "${it.version}${if (it.isTest) "(测试)" else "(正式)"}" }}]"
-            )
-            // 缺说明的候选后台并行补拉，原位回填（弹窗已出，说明随后出现；期间又开了新一轮检查则放弃）
-            if (opts.any { it.notes == null }) {
-                opts = withContext(Dispatchers.IO) {
-                    coroutineScope {
-                        opts.map { o ->
-                            async {
-                                if (o.notes != null) o
-                                else o.copy(notes = runCatching { UpdateChecker.fetchNotes(o.repo) }.getOrNull())
-                            }
-                        }.awaitAll()
-                    }
-                }
-                val cur = _updateState.value
-                if (cur.phase == UpdatePhase.READY && cur.checkSeq == seq) {
-                    _updateState.value = cur.copy(options = opts)
-                }
-            }
-        }
-    }
-
-    /** 下载选中候选的 APK 到缓存 share/ 目录（FileProvider 已放行该路径），完成后回调文件供调用方拉起安装。 */
-    fun downloadUpdate(opt: UpdateOption, onDone: (File?) -> Unit) {
-        val st = _updateState.value
-        if (st.phase != UpdatePhase.READY || st.options.isEmpty()) { onDone(null); return }
-        _updateState.value = st.copy(phase = UpdatePhase.DOWNLOADING, progress = 0f)
-        AppLog.a("下载更新 ${opt.version}")
-        viewModelScope.launch {
-            val file = withContext(Dispatchers.IO) {
-                val dest = File(File(getApplication<Application>().cacheDir, "share").apply { mkdirs() },
-                    "免打扰课表-${opt.version}.apk")
-                // 下载候选链（固定顺序）：① Pages ② gh-proxy 镜像 ③ GitHub Release 直链。
-                // 每个候选最多 5s 连接 + 20s 空闲，失败/校验不符就换下一个。
-                val candidates = UpdateChecker.downloadCandidates(opt.repo, opt.version)
-                var file: File? = null
-                for (u in candidates) {
-                    AppLog.a("下载尝试 ${u.substringAfter("://").substringBefore("/")}")
-                    // 进度只在 DOWNLOADING 阶段回写；每 2% 更新一次，避免 StateFlow 高频抖动
-                    var lastPct = -2
-                    val onProgress: (Long, Long) -> Unit = { read, total ->
-                        if (total > 0 && _updateState.value.phase == UpdatePhase.DOWNLOADING) {
-                            val pct = ((read * 100) / total).toInt()
-                            if (pct >= lastPct + 2) {
-                                lastPct = pct
-                                _updateState.value = _updateState.value.copy(
-                                    progress = (read.toFloat() / total).coerceIn(0f, 1f)
-                                )
-                            }
-                        }
-                    }
-                    if (!UpdateChecker.download(
-                            u,
-                            dest,
-                            connectTimeoutMs = 5_000,
-                            readTimeoutMs = 20_000,
-                            onProgress = onProgress
-                        )
-                    ) continue
-                    if (!UpdateChecker.verify(dest, opt.size, opt.sha256)) { dest.delete(); continue }
-                    file = dest
-                    break
-                }
-                file
-            }
-            _updateState.value = if (file != null) st else UpdateState(UpdatePhase.FAILED, st.current)
-            AppLog.a("下载更新结果 ${if (file != null) "成功" else "失败"} ${opt.version}")
-            onDone(file)
-        }
-    }
 
     /**
      * 拉取自托管节假日 JSON（[HolidayRemote.sourceUrls]：主源 + jsDelivr 镜像按序试）：成功则缓存到 filesDir、
@@ -404,12 +208,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     val periodRule: StateFlow<PeriodRule> = AppGraph.settings.periodRule
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PeriodRule(45, 10, 20))
-    /** 手机当前是否安静：免打扰开启（含部分系统手动免打扰读回 UNKNOWN 的情形）、非响铃（静音/震动）或本 app 正在会话中。 */
-    private fun phoneQuiet(): Boolean =
-        dnd.isSilentNow() ||
-            (dnd.isAccessGranted() && dnd.currentFilter() == NotificationManager.INTERRUPTION_FILTER_UNKNOWN) ||
+    /**
+     * 手机当前是否安静：免打扰开启（含部分系统手动免打扰读回 UNKNOWN 的情形）、非响铃（静音/震动）或本 app 正在会话中。
+     * 合并成「1 次授权检查 + 1 次过滤器 + 1 次铃声模式」：原实现 isSilentNow 内部检查一次、外层再检查一次，
+     * 2s 轮询时每次多 2~3 次 binder 调用（前两项等价于「已授权且过滤器不是全部允许」）。
+     */
+    private fun phoneQuiet(): Boolean {
+        val granted = dnd.isAccessGranted()
+        val filter = dnd.currentFilter()
+        return (granted && filter != NotificationManager.INTERRUPTION_FILTER_ALL) ||
             dnd.currentRingerMode() != AudioManager.RINGER_MODE_NORMAL ||
             dndStateStore.loadFilter() != null
+    }
 
     private val _dndOn = MutableStateFlow(phoneQuiet())
     /**
@@ -559,12 +369,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         AppGraph.db.courseDao().insert(withOnlineDefault(c).copy(id = 0, scheduleId = activeScheduleId.value)); refresh()
     }
 
-    /** 新建课程的默认免打扰策略：网络课/MOOC 默认关闭自动免打扰，其余继承全局。 */
-    private fun withOnlineDefault(c: Course): Course =
-        if (c.dndPolicy == DndPolicy.INHERIT)
-            c.copy(dndPolicy = ScheduleEngine.defaultPolicyFor(c.name, c.teacher, c.location))
-        else c
-
     /**
      * 老数据一次性回填：把「网络课/MOOC」课程的整体策略补成 OFF（默认不自动免打扰）。
      * 已明确设置过（OFF/CUSTOM）的课程不动；用 DataStore 标记保证只跑一次，用户改回来不会被再次改掉。
@@ -686,8 +490,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setNotifyInClass(b: Boolean) = viewModelScope.launch { AppGraph.settings.setNotifyInClass(b); refresh() }
     fun setNoticeLeadMin(v: Int) = viewModelScope.launch { AppGraph.settings.setNoticeLeadMin(v); refresh() }
 
-    /** 总开关：关闭时恢复系统状态并撤掉全部调度。 */
-    fun setSchedulingEnabled(b: Boolean) = viewModelScope.launch {
+    /**
+     * 总开关：关闭时恢复系统状态并撤掉全部调度。
+     * 走 IO：`SilentExecutor.end()` 内部为铃声/媒体读回校验带 250ms×N 等待，不能压在主线程上（会卡首帧/点击）。
+     */
+    fun setSchedulingEnabled(b: Boolean) = viewModelScope.launch(Dispatchers.IO) {
         AppGraph.settings.setSchedulingEnabled(b)
         if (!b) SilentExecutor.end(getApplication())
         refresh()
@@ -746,221 +553,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         onResult(msg)
     }
 
-    /** 默认课表名：无「默认课表」用「默认课表」，否则「默认课表N」取第一个未占用的名字。 */
-    /** 「默认课表 / 默认课表N」去重取名（新建与导入共用）。 */
-    private suspend fun nextDefaultName(): String {
-        val names = AppGraph.db.semesterDao().allOnce().map { it.name }.toSet()
-        var i = 0
-        while (true) {
-            val name = if (i == 0) "默认课表" else "默认课表$i"
-            if (name !in names) return name
-            i++
-        }
-    }
-
-    fun nextDefaultScheduleName(onResult: (String) -> Unit) = viewModelScope.launch {
-        onResult(nextDefaultName())
-    }
-
-    /**
-     * 生成指定课表（[scheduleId]，null=活动课表）的分享文字：元数据头（#名称/#开学/#周数，
-     * 供 TextImporter 解析写入学期设置）+ 标准 7 列课程行（与 AI 生成格式一致，对方走「文字导入课表」）。
-     * 节次时间表/特殊日期不随分享覆盖（导入方保持本地设置）。
-     */
-    fun buildShareText(scheduleId: Long? = null, onResult: (String) -> Unit) = viewModelScope.launch {
-        AppLog.a("生成课表分享文字")
-        val sid = scheduleId ?: ScheduleHelper.ensureDefaultSchedule()
-        val sem = AppGraph.db.semesterDao().byIdOnce(sid) ?: return@launch
-        val courses = AppGraph.db.courseDao().allCoursesOnce(sid).filter { it.enabled }
-            .sortedWith(compareBy({ it.weekday }, { it.startPeriod }, { it.startWeek }))
-        val sb = StringBuilder()
-        sb.appendLine("#dndtimetable 课表")
-        sb.appendLine("#名称: ${sem.name}")
-        sb.appendLine("#开学: ${LocalDate.ofEpochDay(sem.startEpochDay)}")
-        sb.appendLine("#周数: ${sem.totalWeeks}")
-        sb.appendLine("课程名称|星期|开始节数|结束节数|老师|地点|周数")
-        courses.forEach { c ->
-            val weeks = when (c.weekType) {
-                WeekType.ALL -> "${c.startWeek}-${c.endWeek}"
-                WeekType.ODD -> "${c.startWeek}-${c.endWeek}单"
-                WeekType.EVEN -> "${c.startWeek}-${c.endWeek}双"
-            }
-            sb.appendLine("${c.name}|${c.weekday}|${c.startPeriod}|${c.endPeriod}|${c.teacher ?: ""}|${c.location ?: ""}|$weeks")
-        }
-        onResult(sb.toString())
-    }
-
-    // ---- 全量备份 / 恢复（JSON 文件；换机迁移） ----
-
-    /** 导出：汇总全部课表/课程/特殊日期/规则/节次表，写出 JSON 到用户选择的文件（SAF）。 */
-    fun exportBackup(uri: Uri, onResult: (String) -> Unit) = viewModelScope.launch {
-        AppLog.a("导出备份文件")
-        try {
-            val snap = BackupCodec.Snapshot(
-                activeScheduleId = AppGraph.settings.getActiveScheduleId(),
-                schedules = AppGraph.db.semesterDao().allOnce(),
-                courses = AppGraph.db.courseDao().allOnceAll(),
-                specials = AppGraph.db.specialDateDao().allOnceAll(),
-                rules = AppGraph.db.courseDndRuleDao().allOnceAll(),
-                periods = AppGraph.settings.getDefaultPeriods(),
-                periodRule = AppGraph.settings.getPeriodRule(),
-                dndConfig = AppGraph.settings.dndConfig.first(),
-                schedulePeriods = AppGraph.settings.allPeriodOverrides()
-            )
-            val text = BackupCodec.encode(snap)
-            val ok = withContext(Dispatchers.IO) {
-                getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } != null
-            }
-            val msg = if (ok) "已导出：${snap.schedules.size} 个课表 · ${snap.courses.size} 门课程 · ${snap.specials.size} 条假期/调休" else "无法写入所选文件"
-            AppLog.a("导出备份结果 $msg")
-            onResult(msg)
-        } catch (e: Exception) {
-            AppLog.a("导出备份失败 ${e.message}")
-            onResult(e.message ?: "导出失败")
-        }
-    }
-
-    /** 导出调试日志（完整原文，运行自检页「调试日志」）：old+当前日志拼成文本，写到用户选择的文件。 */
-    fun exportLog(uri: Uri, onResult: (String) -> Unit) = exportLogText(uri, digest = false, onResult)
-
-    /** 导出调试日志（精简摘要，体积约为原文 1/8）：操作/异常逐条保留，其余按天聚合，见 AppLog.exportDigestText。 */
-    fun exportDigestLog(uri: Uri, onResult: (String) -> Unit) = exportLogText(uri, digest = true, onResult)
-
-    private fun exportLogText(uri: Uri, digest: Boolean, onResult: (String) -> Unit) = viewModelScope.launch {
-        AppLog.a(if (digest) "导出精简日志" else "导出日志文件")
-        val text = withContext(Dispatchers.IO) {
-            if (digest) AppLog.exportDigestText() else AppLog.exportText()
-        }
-        if (text.isEmpty()) { AppLog.a("导出日志结果 暂无日志"); onResult("暂无日志"); return@launch }
-        val ok = withContext(Dispatchers.IO) {
-            runCatching {
-                getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
-                    it.write(text.toByteArray())
-                } != null
-            }.getOrDefault(false)
-        }
-        AppLog.a("导出日志结果 ${if (ok) "成功" else "无法写入所选文件"}（${if (digest) "精简摘要" else "完整"}）")
-        onResult(if (ok) "日志已导出" else "无法写入所选文件")
-    }
-
-    /** 恢复第一步：只解析不写库，交给 UI 预览（与导入同一原则：确认后才动数据）。 */
-    fun previewBackup(context: Context, uri: Uri, onResult: (BackupCodec.Snapshot?, String?) -> Unit) {
-        viewModelScope.launch {
-            AppLog.a("选择备份文件（恢复预览）")
-            try {
-                val text = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                        ?: throw Exception("无法读取文件")
-                }
-                val snap = BackupCodec.decode(text)
-                AppLog.a("备份解析成功 ${snap.schedules.size}课表/${snap.courses.size}课程/${snap.specials.size}假期")
-                onResult(snap, null)
-            } catch (e: Exception) {
-                AppLog.a("备份解析失败 ${e.message}")
-                onResult(null, e.message ?: "备份解析失败")
-            }
-        }
-    }
-
-    /** 恢复第二步：覆盖当前全部数据（事务里先清后写，避免写一半）。 */
-    fun applyBackup(snap: BackupCodec.Snapshot, onResult: (String) -> Unit) = viewModelScope.launch {
-        AppLog.a("恢复备份 ${snap.schedules.size} 课表/${snap.courses.size} 课程")
-        try {
-            AppGraph.db.withTransaction {
-                AppGraph.db.courseDao().deleteEverything()
-                AppGraph.db.specialDateDao().deleteEverything()
-                AppGraph.db.courseDndRuleDao().deleteEverything()
-                AppGraph.db.semesterDao().deleteAll()
-                snap.schedules.forEach { AppGraph.db.semesterDao().insert(it) }
-                snap.courses.forEach { AppGraph.db.courseDao().insert(it) }
-                AppGraph.db.specialDateDao().insertAll(snap.specials)
-                AppGraph.db.courseDndRuleDao().insertAll(snap.rules)
-            }
-            AppGraph.settings.setDefaultPeriods(snap.periods)
-            snap.schedulePeriods.forEach { (id, list) -> AppGraph.settings.setPeriodsFor(id, list) }
-            AppGraph.settings.setPeriodRule(snap.periodRule.durMin, snap.periodRule.breakMin, snap.periodRule.bigBreakMin)
-            AppGraph.settings.setDndConfig(snap.dndConfig)
-            AppGraph.settings.setActiveScheduleId(snap.activeScheduleId)
-            runCatching { ScheduleHelper.seedBuiltinHolidays(AppGraph.db.semesterDao().byIdOnce(snap.activeScheduleId)) }
-            refresh()
-            val msg = "已恢复：${snap.schedules.size} 个课表 · ${snap.courses.size} 门课程 · ${snap.specials.size} 条假期/调休"
-            AppLog.a("恢复备份结果 $msg")
-            onResult(msg)
-        } catch (e: Exception) {
-            AppLog.a("恢复备份失败 ${e.message}")
-            onResult(e.message ?: "恢复失败")
-        }
-    }
-
-    /** 导出活动课表为 .ics（系统日历可直接导入；按实际口径展开，含放假跳过与调休补课）。 */
-    fun exportIcs(uri: Uri, onResult: (String) -> Unit) = viewModelScope.launch {
-        AppLog.a("导出 .ics 日历文件")
-        try {
-            val sid = ScheduleHelper.ensureDefaultSchedule()
-            val sem = AppGraph.db.semesterDao().byIdOnce(sid) ?: throw Exception("请先设置学期")
-            val courses = AppGraph.db.courseDao().allCoursesOnce(sid)
-            if (courses.none { it.enabled }) throw Exception("当前课表还没有课程")
-            val text = IcsExport.build(
-                sem, courses, AppGraph.db.specialDateDao().allOnce(sid), AppGraph.settings.getPeriodsFor(sid),
-                ZoneId.systemDefault(), Instant.ofEpochMilli(DevClock.nowMs())
-            )
-            val ok = withContext(Dispatchers.IO) {
-                getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } != null
-            }
-            val n = text.split("BEGIN:VEVENT").size - 1
-            val msg = if (ok) "已导出 $n 节课" else "无法写入所选文件"
-            AppLog.a("导出 .ics 结果 $msg")
-            onResult(msg)
-        } catch (e: Exception) {
-            AppLog.a("导出 .ics 失败 ${e.message}")
-            onResult(e.message ?: "导出失败")
-        }
-    }
-
-    // ---- 一键导入系统日历 ----
-
-    /** 可写日历列表（调用前 UI 已确保拿到日历权限）。 */
-    fun loadCalendars(onResult: (List<CalendarImport.Cal>) -> Unit) = viewModelScope.launch {
-        onResult(withContext(Dispatchers.IO) { runCatching { CalendarImport.calendars(getApplication()) }.getOrDefault(emptyList()) })
-    }
-
-    /** 一键把当前课表写入系统日历：先清上次导入的（防重复），remindMin>0 时每节课提前提醒。 */
-    fun importToCalendar(calendarId: Long, remindMin: Int, onResult: (String) -> Unit) = viewModelScope.launch {
-        AppLog.a("导入系统日历 calendarId=$calendarId 提前$remindMin 分钟")
-        try {
-            val sid = ScheduleHelper.ensureDefaultSchedule()
-            val sem = AppGraph.db.semesterDao().byIdOnce(sid) ?: throw Exception("请先设置学期")
-            val courses = AppGraph.db.courseDao().allCoursesOnce(sid)
-            if (courses.none { it.enabled }) throw Exception("当前课表还没有课程")
-            val events = IcsExport.expand(
-                sem, courses, AppGraph.db.specialDateDao().allOnce(sid),
-                AppGraph.settings.getPeriodsFor(sid), ZoneId.systemDefault()
-            )
-            if (events.isEmpty()) throw Exception("按当前学期展开后没有课程")
-            val n = withContext(Dispatchers.IO) { CalendarImport.replaceAll(getApplication(), calendarId, events, remindMin) }
-            val msg = "已导入 $n 节课到日历" + if (remindMin > 0) "（提前 $remindMin 分钟提醒）" else ""
-            AppLog.a("导入系统日历结果 $msg")
-            onResult(msg)
-        } catch (e: Exception) {
-            AppLog.a("导入系统日历失败 ${e.message}")
-            onResult(e.message ?: "导入失败")
-        }
-    }
-
-    /** 从系统日历移除本 App 导入的课程事件。 */
-    fun removeFromCalendar(onResult: (String) -> Unit) = viewModelScope.launch {
-        AppLog.a("移除系统日历中的课表")
-        try {
-            val n = withContext(Dispatchers.IO) { CalendarImport.removeAll(getApplication()) }
-            val msg = if (n > 0) "已移除 $n 节课" else "没有本 App 导入的日历事件"
-            AppLog.a("移除系统日历结果 $msg")
-            onResult(msg)
-        } catch (e: Exception) {
-            AppLog.a("移除系统日历失败 ${e.message}")
-            onResult(e.message ?: "移除失败")
-        }
-    }
-
     // ---- 开发者模式 ----
     fun setDevEnabled(b: Boolean) = viewModelScope.launch {
         AppGraph.settings.setDevEnabled(b)
@@ -994,8 +586,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         devStartAs(cfg.silent, cfg.media, cfg.filter)
     }
 
-    /** 开发者：按指定静音配置模拟上课开启（临时切换，结束后还原设置）。 */
-    fun devStartAs(silent: Boolean, media: Boolean, filter: Boolean) = viewModelScope.launch {
+    /** 开发者：按指定静音配置模拟上课开启（临时切换，结束后还原设置）。走 IO：SilentExecutor 内有读回等待。 */
+    fun devStartAs(silent: Boolean, media: Boolean, filter: Boolean) = viewModelScope.launch(Dispatchers.IO) {
         AppLog.a("开发者模拟 上课开启 silent=$silent media=$media filter=$filter")
         val app = getApplication<Application>()
         val text = fillWithCourse(AppGraph.settings.tplInClass.first(), useEndTime = true)
@@ -1006,14 +598,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         StatusNotification.devShowStatus(app, AppGraph.settings.titleInClass.first(), text)
         _dndOn.value = phoneQuiet()
     }
-    fun devShowSmallBreak() = viewModelScope.launch {
+    fun devShowSmallBreak() = viewModelScope.launch(Dispatchers.IO) {
         AppLog.a("开发者模拟 小课间通知")
         val app = getApplication<Application>()
         SilentExecutor.end(app)   // 课间=下课：解除静音，还原到课前状态
         StatusNotification.devShowStatus(app, AppGraph.settings.titleBreak.first(), fillWithCourse(AppGraph.settings.tplSmallBreak.first(), useEndTime = false))
         _dndOn.value = phoneQuiet()
     }
-    fun devShowBigBreak() = viewModelScope.launch {
+    fun devShowBigBreak() = viewModelScope.launch(Dispatchers.IO) {
         AppLog.a("开发者模拟 大课间通知")
         val app = getApplication<Application>()
         SilentExecutor.end(app)
@@ -1104,7 +696,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleDndNow() {
         val app = getApplication<Application>()
-        viewModelScope.launch {
+        // 走 IO：start()/end() 内部为铃声/媒体读回校验带 250ms×N 等待（部分 ROM 最坏约 2s），
+        // 放在主线程会让首页按钮点下去像卡住；通知/StateFlow 写入本身线程安全。
+        viewModelScope.launch(Dispatchers.IO) {
             // 按钮 = 本 App 静音会话开关：无会话→打开（按设置的静音方式），有会话→关闭。
             // 关闭时保留/不保留由课前状态自动判定（手动免打扰→保留；手动静音/正常→全部关闭）。
             val store = DndStateStore(app)
@@ -1132,183 +726,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * 文件导入第一步：只解析不写库，结果交给 UI 预览确认（避免解析错了还覆盖掉原课表）。
-     * onResult：(解析结果, 错误信息)，二者必居其一。
-     */
-    fun previewFileImport(context: Context, uri: Uri, onResult: (XlsxImporter.Result?, String?) -> Unit) {
-        viewModelScope.launch {
-            AppLog.a("文件导入：选择文件解析预览")
-            try {
-                val maxPeriod = PeriodTable.MAX_PERIODS   // 按上限解析；超出当前节次表的课在导入确认时自动扩容（importParsed）
-                // 文件完全没写周次时，按当前学期周数兜底，而不是只导入第 1 周
-                val weeks = AppGraph.db.semesterDao().byIdOnce(ScheduleHelper.ensureDefaultSchedule())?.totalWeeks ?: 20
-                // 解压 xlsx + DOM 解析是 I/O+CPU，放 IO 线程，导入预览不卡 UI
-                val parsed = withContext(Dispatchers.IO) { XlsxImporter.import(context, uri, maxPeriod, weeks) }
-                AppLog.a("文件解析结果 ${parsed.courses.size}门课 ${parsed.notes.size}条备注 警告=${parsed.warnings.joinToString("；")}")
-                onResult(parsed, null)
-            } catch (e: Exception) {
-                AppLog.a("文件解析失败 ${e.message}")
-                onResult(null, e.message ?: "导入失败")
-            }
-        }
-    }
-
-    /**
-     * 教务网页导入：WebView 抓到的 DOM 表格网格 JSON（[table][row][col]）→ 逐表解析取最优，
-     * 先预览后写库（与文件导入同流程）。
-     */
-    fun previewWebTables(json: String, onResult: (XlsxImporter.Result?, String?) -> Unit) {
-        viewModelScope.launch {
-            AppLog.a("教务网页导入：解析表格")
-            try {
-                val maxPeriod = PeriodTable.MAX_PERIODS   // 按上限解析；超出当前节次表的课在导入确认时自动扩容（importParsed）
-                val weeks = AppGraph.db.semesterDao().byIdOnce(ScheduleHelper.ensureDefaultSchedule())?.totalWeeks ?: 20
-                // 整页表格 JSON 解析是 CPU 活，放 IO 线程
-                val result = withContext(Dispatchers.IO) {
-                    val tables = WebTableParser.parse(json) ?: throw Exception("页面数据读取失败，请重试")
-                    if (tables.isEmpty()) throw Exception("未找到表格：先登录并进入「个人课表」页，再点导入")
-                    val r = WebTableParser.parseAll(tables, maxPeriod, weeks)
-                    AppLog.a("网页解析结果 ${tables.size}张表 → ${r.courses.size}门课；警告=${r.warnings}")
-                    r
-                }
-                onResult(result, null)
-            } catch (e: Exception) {
-                AppLog.a("网页解析失败 ${e.message}")
-                onResult(null, e.message ?: "解析失败")
-            }
-        }
-    }
-
     /** 教务网页导入：上次使用的网址。 */
     val jiaowuUrl: StateFlow<String> = AppGraph.settings.jiaowuUrl
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
-    fun setJiaowuUrl(v: String) = viewModelScope.launch { AppGraph.settings.setJiaowuUrl(v) }
 
-    /** 自检/排障：立即结束当前静音会话并恢复（与下课还原同一路径）。 */
-    fun endSessionNow() = viewModelScope.launch {
+    /** 自检/排障：立即结束当前静音会话并恢复（与下课还原同一路径）。走 IO：end() 内有读回等待。 */
+    fun endSessionNow() = viewModelScope.launch(Dispatchers.IO) {
         AppLog.a("手动结束静音会话")
         SilentExecutor.end(getApplication())
         _dndOn.value = phoneQuiet()
         StatusNotification.update(getApplication())
         refresh()
-    }
-
-    /** 文件导入第二步：预览确认后写库（覆盖/新建由 UI 选定，见 importParsed）。 */
-    fun commitFileImport(res: XlsxImporter.Result, name: String, intoNew: Boolean, onResult: (String?) -> Unit) {
-        viewModelScope.launch {
-            AppLog.a("文件导入：确认写入 intoNew=$intoNew name=$name")
-            val result = try {
-                withWarnings(importParsed(res.courses, res.notes, name, intoNew), res.warnings)
-            } catch (e: Exception) {
-                e.message ?: "导入失败"
-            }
-            AppLog.a("文件导入结果 $result")
-            refresh()
-            onResult(result)
-        }
-    }
-
-    /**
-     * 从粘贴文字导入课表（AI 生成的标准格式，格式见 TextImporter）。
-     * 与 xlsx 同一流程：先解析，识别不到课程或解析失败都不写库。
-     */
-    fun importFromText(text: String, name: String, intoNew: Boolean, onResult: (String?) -> Unit) {
-        viewModelScope.launch {
-            AppLog.a("文字导入课表 intoNew=$intoNew name=$name")
-            val result = try {
-                val res = TextImporter.parse(text, PeriodTable.MAX_PERIODS)
-                if (res.courses.isEmpty()) {
-                    "未识别到课程：需「课程名|星期|开始节|结束节|老师|地点|周数」格式"
-                } else {
-                    withWarnings(importParsed(res.courses, emptyList(), name, intoNew, res.meta), res.warnings) +
-                        if (res.badLines.isEmpty()) "" else "；${res.badLines.size} 行无法识别，已跳过"
-                }
-            } catch (e: Exception) {
-                e.message ?: "导入失败"
-            }
-            AppLog.a("文字导入结果 $result")
-            refresh()
-            onResult(result)
-        }
-    }
-
-    /** 解析诊断（少了哪些课、为什么）附在结果后面，让用户看得见而不是被静默丢课。零课程时也要给原因。 */
-    private fun withWarnings(msg: String, warnings: List<String>): String =
-        if ((msg.startsWith("导入成功") || msg.startsWith("未识别到课程")) && warnings.isNotEmpty())
-            msg + "；" + warnings.joinToString("；")
-        else msg
-
-    /**
-     * 课表写入共用逻辑（xlsx / 文字导入）：
-     *   intoNew=false → 覆盖当前课表：清空其课程后写入，名称改为 name；
-     *   intoNew=true  → 新建课表：继承当前学期设置，导入后切换为活动课表。
-     * [meta]（文字导入的分享头）带开学日期/总周数时一并写入学期设置（归一到周一）。
-     * 返回成功信息或错误信息。
-     */
-    private suspend fun importParsed(
-        courses: List<Course>, notes: List<String>, name: String, intoNew: Boolean,
-        meta: TextImporter.ShareMeta? = null
-    ): String {
-        // 一门课都没解析出来时绝不写库：否则「覆盖当前课表」会先清空原课表再提示「导入成功：0 门课」
-        if (courses.isEmpty()) {
-            return "未识别到课程：请用 .xls/.xlsx/.csv 文件，或改用「文字导入课表」"
-        }
-        val displayName = name.ifBlank { "我的课表" }
-        val metaStart = meta?.startEpochDay?.let { ScheduleEngine.anchorStart(LocalDate.ofEpochDay(it)).toEpochDay() }
-        val metaWeeks = meta?.totalWeeks
-        val dao = AppGraph.db.semesterDao()
-        val cur = dao.byIdOnce(ScheduleHelper.ensureDefaultSchedule())
-        val sid = if (intoNew) {
-            // 新课表的节次表默认复制当前课表（每张课表独立；导入的学校作息不同再单独改）
-            val inheritedPeriods = AppGraph.settings.getActivePeriods()
-            val nid = dao.insert(
-                Semester(
-                    name = displayName,
-                    startEpochDay = metaStart ?: cur?.startEpochDay ?: DevClock.today().toEpochDay(),
-                    totalWeeks = metaWeeks ?: cur?.totalWeeks ?: 20
-                )
-            )
-            AppGraph.settings.setPeriodsFor(nid, inheritedPeriods)
-            AppGraph.settings.setActiveScheduleId(nid)
-            nid
-        } else {
-            if (cur != null) {
-                val updated = cur.copy(
-                    name = displayName,
-                    startEpochDay = metaStart ?: cur.startEpochDay,
-                    totalWeeks = metaWeeks ?: cur.totalWeeks
-                )
-                if (updated != cur) dao.update(updated)
-            }
-            cur?.id ?: ScheduleHelper.ensureDefaultSchedule()
-        }
-        // 课表带的节次超出当前节次表（如 11-12 节）：导入确认时自动扩容，新节按规则顺延时间，免得先手动调节数再重导
-        val need = courses.maxOf { it.endPeriod }
-        val curPeriods = AppGraph.settings.getPeriodsFor(sid)
-        val expanded = need > curPeriods.size
-        if (expanded) AppGraph.settings.setPeriodsFor(sid, PeriodTable.extend(curPeriods, need, AppGraph.settings.getPeriodRule()))
-        AppGraph.db.courseDao().deleteAllOf(sid)   // 覆盖语义：清空目标课表后写入，避免重复（一键导入=替换课表）
-        AppGraph.db.courseDndRuleDao().deleteAllOf(sid)
-        courses.forEach { AppGraph.db.courseDao().insert(withOnlineDefault(it).copy(id = 0, scheduleId = sid)) }
-        notes.forEach { nm ->
-            AppGraph.db.courseDao().insert(
-                Course(name = nm, weekday = 1, startPeriod = 1, endPeriod = 1,
-                    startWeek = 1, endWeek = 1, weekType = WeekType.ALL, enabled = false, scheduleId = sid)
-            )
-        }
-        runCatching { ScheduleHelper.seedBuiltinHolidays(AppGraph.db.semesterDao().byIdOnce(sid)) }   // 导入课表时播种法定节假日（幂等，仅一次）
-        // 导入明细逐门落日志：「导入成功但课表显示不对」时，对着日志核对每门课的星期/节次/周次即可定位
-        AppLog.a("导入明细 目标课表=$sid「$displayName」 intoNew=$intoNew 共${courses.size}门 节次表=${curPeriods.size}节${if (expanded) "→${need}节" else ""}")
-        courses.forEach { c ->
-            AppLog.a(
-                "导入明细 ${c.name}｜周${ScheduleEngine.weekdayName(c.weekday)} 第${c.startPeriod}-${c.endPeriod}节 " +
-                    "第${c.startWeek}-${c.endWeek}周${weekTypeNames[c.weekType]}｜师=${c.teacher ?: "-"} 地=${c.location ?: "-"}｜启用=${c.enabled}"
-            )
-        }
-        notes.forEach { nm -> AppLog.a("导入明细 备注行(未启用) $nm") }
-        return "导入成功：${courses.size} 门课" +
-            (if (expanded) " · 节次表自动扩到 $need 节" else "") +
-            if (notes.isEmpty()) "" else " · ${notes.size} 条备注"
     }
 }

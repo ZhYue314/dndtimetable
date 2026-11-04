@@ -84,8 +84,16 @@ object LegalHolidays {
 
     // ---------- 未公布年份的推算 ----------
 
+    /**
+     * [estimated] 结果缓存：只依赖年份（内置常量 + ICU 农历表，进程内不变），但每次 `scheduleNext` 都会跑
+     * `forYears(学期年份)`，原实现每个未公布年份要逐日 new 约 365 个 `ChineseCalendar`（每年 3 次农历推算）。
+     */
+    private val estimatedCache = java.util.concurrent.ConcurrentHashMap<Int, List<Range>>()
+
     /** 推算某年放假（不含调休）：阳历固定 + 农历（春节/端午/中秋）+ 清明公式 + 周末顺延。 */
-    private fun estimated(year: Int): List<Range> {
+    private fun estimated(year: Int): List<Range> = estimatedCache.getOrPut(year) { computeEstimated(year) }
+
+    private fun computeEstimated(year: Int): List<Range> {
         val out = ArrayList<Range>()
         out.add(Range("元旦", LocalDate.of(year, 1, 1), LocalDate.of(year, 1, 1)))
         lunar(year, 1, 1)?.let { out.add(Range("春节", it.minusDays(1), it.plusDays(2))) }  // 除夕~初三

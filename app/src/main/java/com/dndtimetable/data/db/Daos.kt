@@ -53,13 +53,6 @@ interface CourseDndRuleDao {
     @Query("UPDATE course_dnd_rule SET enabled = :enabled WHERE id = :id")
     suspend fun setEnabled(id: Long, enabled: Boolean)
 
-    /** 按「课 + 日期段 + 节次段」精确删除（删除单节课/整周规则的开关用）。 */
-    @Query(
-        "DELETE FROM course_dnd_rule WHERE courseId = :courseId AND dateStart = :dateStart AND dateEnd = :dateEnd " +
-            "AND IFNULL(periodStart, -1) = IFNULL(:periodStart, -1) AND IFNULL(periodEnd, -1) = IFNULL(:periodEnd, -1)"
-    )
-    suspend fun deleteExact(courseId: Long, dateStart: Long, dateEnd: Long, periodStart: Int?, periodEnd: Int?)
-
     @Query("DELETE FROM course_dnd_rule WHERE courseId = :courseId")
     suspend fun deleteOfCourse(courseId: Long)
 

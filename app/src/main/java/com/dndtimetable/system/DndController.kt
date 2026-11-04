@@ -43,10 +43,13 @@ class DndController(private val context: Context) {
      * 当前是否处于静音/免打扰状态（含系统级定时免打扰）：
      * 只要过滤器不是「全部允许」即视为静音中（PRIORITY/ALARMS/NONE 都算）。
      */
-    fun isSilentNow(): Boolean =
-        isAccessGranted() &&
-            nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL &&
-            nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+    fun isSilentNow(): Boolean {
+        if (!isAccessGranted()) return false
+        // 只读一次过滤器：原先读了两次（两次 binder 调用之间理论上可能变化，语义上只关心当前值）
+        val filter = nm.currentInterruptionFilter
+        return filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
+            filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+    }
 
     /** 开启静默（等效静音：不响铃、不震动、无通知音、闹钟与来电也静音）。 */
     fun setSilentAll(): Boolean {

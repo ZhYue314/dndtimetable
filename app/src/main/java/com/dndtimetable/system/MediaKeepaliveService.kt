@@ -1,14 +1,10 @@
 package com.dndtimetable.system
 
-import android.app.Notification
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import android.os.SystemClock
-import com.dndtimetable.MainActivity
-import com.dndtimetable.R
 import com.dndtimetable.notify.StatusNotification
 import com.dndtimetable.scheduling.AlarmKind
 import com.dndtimetable.scheduling.AlarmScheduler

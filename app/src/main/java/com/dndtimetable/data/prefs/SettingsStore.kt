@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.dndtimetable.system.AppLog
 import com.dndtimetable.system.DndController
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
@@ -294,52 +295,52 @@ class SettingsStore(private val context: Context) {
     }
 
     // 单位：秒；越界脏数据直接钳回范围
-    val bufferPre: Flow<Int> = context.dataStore.data.map { (it[BUFFER_PRE_SEC] ?: DEFAULT_PRE_SEC).coerceIn(MIN_SEC, MAX_SEC) }
-    val bufferPost: Flow<Int> = context.dataStore.data.map { (it[BUFFER_POST_SEC] ?: DEFAULT_POST_SEC).coerceIn(MIN_SEC, MAX_SEC) }
+    val bufferPre: Flow<Int> = context.dataStore.data.map { (it[BUFFER_PRE_SEC] ?: DEFAULT_PRE_SEC).coerceIn(MIN_SEC, MAX_SEC) }.distinctUntilChanged()
+    val bufferPost: Flow<Int> = context.dataStore.data.map { (it[BUFFER_POST_SEC] ?: DEFAULT_POST_SEC).coerceIn(MIN_SEC, MAX_SEC) }.distinctUntilChanged()
     /** 下课后媒体音量：开关 + 百分比（0~100）。关闭则按现有逻辑还原课前状态。 */
-    val afterClassVolEnabled: Flow<Boolean> = context.dataStore.data.map { it[AFTER_VOL_ENABLE] ?: false }
-    val afterClassVolPercent: Flow<Int> = context.dataStore.data.map { (it[AFTER_VOL_PERCENT] ?: 50).coerceIn(0, 100) }
+    val afterClassVolEnabled: Flow<Boolean> = context.dataStore.data.map { it[AFTER_VOL_ENABLE] ?: false }.distinctUntilChanged()
+    val afterClassVolPercent: Flow<Int> = context.dataStore.data.map { (it[AFTER_VOL_PERCENT] ?: 50).coerceIn(0, 100) }.distinctUntilChanged()
     val dndConfig: Flow<DndConfig> = context.dataStore.data.map {
         DndConfig(
             silent = it[DND_SILENT] ?: true,
             media = it[DND_MEDIA] ?: true,
             filter = it[DND_FILTER] ?: true
         )
-    }
+    }.distinctUntilChanged()
     /** 周末（周六/周日）是否也自动免打扰；默认关——补课、调休日照常。 */
-    val weekendDnd: Flow<Boolean> = context.dataStore.data.map { it[WEEKEND_DND] ?: false }
-    val statusNotif: Flow<Boolean> = context.dataStore.data.map { it[STATUS_NOTIF] ?: true }
+    val weekendDnd: Flow<Boolean> = context.dataStore.data.map { it[WEEKEND_DND] ?: false }.distinctUntilChanged()
+    val statusNotif: Flow<Boolean> = context.dataStore.data.map { it[STATUS_NOTIF] ?: true }.distinctUntilChanged()
     /** 通知管理：每类消息单独开关（默认全开）。 */
-    val notifyReminder: Flow<Boolean> = context.dataStore.data.map { it[NOTIFY_REMINDER] ?: true }
-    val notifySmallBreak: Flow<Boolean> = context.dataStore.data.map { it[NOTIFY_SMALL] ?: true }
-    val notifyBigBreak: Flow<Boolean> = context.dataStore.data.map { it[NOTIFY_BIG] ?: true }
-    val notifyInClass: Flow<Boolean> = context.dataStore.data.map { it[NOTIFY_INCLASS] ?: true }
+    val notifyReminder: Flow<Boolean> = context.dataStore.data.map { it[NOTIFY_REMINDER] ?: true }.distinctUntilChanged()
+    val notifySmallBreak: Flow<Boolean> = context.dataStore.data.map { it[NOTIFY_SMALL] ?: true }.distinctUntilChanged()
+    val notifyBigBreak: Flow<Boolean> = context.dataStore.data.map { it[NOTIFY_BIG] ?: true }.distinctUntilChanged()
+    val notifyInClass: Flow<Boolean> = context.dataStore.data.map { it[NOTIFY_INCLASS] ?: true }.distinctUntilChanged()
     /** 上课提醒提前分钟数（0 = 关闭提醒）。 */
     val noticeLeadMin: Flow<Int> = context.dataStore.data.map {
         (it[NOTICE_LEAD] ?: DEFAULT_NOTICE_LEAD_MIN).coerceIn(0, 120)
-    }
+    }.distinctUntilChanged()
     /** 总开关：关闭后不排闹钟、不发通知、不改系统状态。 */
-    val schedulingEnabled: Flow<Boolean> = context.dataStore.data.map { it[SCHEDULING_ENABLED] ?: true }
+    val schedulingEnabled: Flow<Boolean> = context.dataStore.data.map { it[SCHEDULING_ENABLED] ?: true }.distinctUntilChanged()
 
     // 通知文案模板（占位符：{课程} {教室} {时间}）
-    val tplSmallBreak: Flow<String> = context.dataStore.data.map { it[TPL_SMALL] ?: DEFAULT_TPL_SMALL }
-    val tplBigBreak: Flow<String> = context.dataStore.data.map { it[TPL_BIG] ?: DEFAULT_TPL_BIG }
-    val tplReminder: Flow<String> = context.dataStore.data.map { it[TPL_REMINDER] ?: DEFAULT_TPL_REMINDER }
-    val tplInClass: Flow<String> = context.dataStore.data.map { it[TPL_IN_CLASS] ?: DEFAULT_TPL_IN_CLASS }
+    val tplSmallBreak: Flow<String> = context.dataStore.data.map { it[TPL_SMALL] ?: DEFAULT_TPL_SMALL }.distinctUntilChanged()
+    val tplBigBreak: Flow<String> = context.dataStore.data.map { it[TPL_BIG] ?: DEFAULT_TPL_BIG }.distinctUntilChanged()
+    val tplReminder: Flow<String> = context.dataStore.data.map { it[TPL_REMINDER] ?: DEFAULT_TPL_REMINDER }.distinctUntilChanged()
+    val tplInClass: Flow<String> = context.dataStore.data.map { it[TPL_IN_CLASS] ?: DEFAULT_TPL_IN_CLASS }.distinctUntilChanged()
     /** 常驻状态通知的标题（按场景）：第一节课前 / 课间 / 上课中。 */
-    val titlePre: Flow<String> = context.dataStore.data.map { it[TITLE_PRE] ?: DEFAULT_TITLE_PRE }
-    val titleBreak: Flow<String> = context.dataStore.data.map { it[TITLE_BREAK] ?: DEFAULT_TITLE_BREAK }
-    val titleInClass: Flow<String> = context.dataStore.data.map { it[TITLE_IN_CLASS] ?: DEFAULT_TITLE_IN_CLASS }
+    val titlePre: Flow<String> = context.dataStore.data.map { it[TITLE_PRE] ?: DEFAULT_TITLE_PRE }.distinctUntilChanged()
+    val titleBreak: Flow<String> = context.dataStore.data.map { it[TITLE_BREAK] ?: DEFAULT_TITLE_BREAK }.distinctUntilChanged()
+    val titleInClass: Flow<String> = context.dataStore.data.map { it[TITLE_IN_CLASS] ?: DEFAULT_TITLE_IN_CLASS }.distinctUntilChanged()
 
     /** 当前激活的课表 id。 */
-    val activeScheduleId: Flow<Long> = context.dataStore.data.map { it[ACTIVE_SCHEDULE] ?: 1L }
+    val activeScheduleId: Flow<Long> = context.dataStore.data.map { it[ACTIVE_SCHEDULE] ?: 1L }.distinctUntilChanged()
     suspend fun getActiveScheduleId(): Long = activeScheduleId.first()
     suspend fun setActiveScheduleId(v: Long) { edit { it[ACTIVE_SCHEDULE] = v } }
 
     // 开发者模式
-    val devEnabled: Flow<Boolean> = context.dataStore.data.map { it[DEV_ENABLED] ?: false }
+    val devEnabled: Flow<Boolean> = context.dataStore.data.map { it[DEV_ENABLED] ?: false }.distinctUntilChanged()
     /** 模拟时间偏移（分钟，可负）。 */
-    val devOffsetMin: Flow<Int> = context.dataStore.data.map { (it[DEV_OFFSET] ?: 0).coerceIn(-10080, 10080) }
+    val devOffsetMin: Flow<Int> = context.dataStore.data.map { (it[DEV_OFFSET] ?: 0).coerceIn(-10080, 10080) }.distinctUntilChanged()
     suspend fun setDevEnabled(b: Boolean) { edit { it[DEV_ENABLED] = b } }
     suspend fun setDevOffsetMin(v: Int) { edit { it[DEV_OFFSET] = v.coerceIn(-10080, 10080) } }
     /**
@@ -350,14 +351,14 @@ class SettingsStore(private val context: Context) {
 
     val defaultPeriods: Flow<List<Period>> = context.dataStore.data.map {
         PeriodTable.decode(it[PERIODS] ?: PeriodTable.encode(PeriodTable.DEFAULT))
-    }
+    }.distinctUntilChanged()
 
     /** 某张课表的节次表（有覆盖用覆盖，否则用全局默认）。 */
     fun periodsFor(scheduleId: Long): Flow<List<Period>> = context.dataStore.data.map {
         PeriodTable.decode(
             it[periodsKey(scheduleId)] ?: it[PERIODS] ?: PeriodTable.encode(PeriodTable.DEFAULT)
         )
-    }
+    }.distinctUntilChanged()
     val periodRule: Flow<PeriodRule> = context.dataStore.data.map {
         val p = (it[PERIOD_RULE] ?: "45,10,20").split(",")
         PeriodRule(
@@ -365,7 +366,7 @@ class SettingsStore(private val context: Context) {
             p.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 45) ?: 10,
             p.getOrNull(2)?.toIntOrNull()?.coerceIn(0, 120) ?: 20
         )
-    }
+    }.distinctUntilChanged()
 
     suspend fun setBufferPre(v: Int) { edit { it[BUFFER_PRE_SEC] = v.coerceIn(MIN_SEC, MAX_SEC) } }
     suspend fun setBufferPost(v: Int) { edit { it[BUFFER_POST_SEC] = v.coerceIn(MIN_SEC, MAX_SEC) } }
@@ -442,7 +443,7 @@ class SettingsStore(private val context: Context) {
     }
 
     /** 新手引导：是否已看过并点过「开始使用」。 */
-    val guideSeen: Flow<Boolean> = context.dataStore.data.map { it[GUIDE_SEEN] ?: false }
+    val guideSeen: Flow<Boolean> = context.dataStore.data.map { it[GUIDE_SEEN] ?: false }.distinctUntilChanged()
     suspend fun setGuideSeen(b: Boolean) { edit { it[GUIDE_SEEN] = b } }
 
     /**
@@ -450,14 +451,14 @@ class SettingsStore(private val context: Context) {
      * 面向"标记谎报成功但实际没有静音"的 ROM（开发模式自检确认后手动开启）。
      * 开启时同样写归零守卫，保证课后还原。
      */
-    val forceZeroVolume: Flow<Boolean> = context.dataStore.data.map { it[FORCE_ZERO_VOLUME] ?: false }
+    val forceZeroVolume: Flow<Boolean> = context.dataStore.data.map { it[FORCE_ZERO_VOLUME] ?: false }.distinctUntilChanged()
     suspend fun setForceZeroVolume(b: Boolean) { edit { it[FORCE_ZERO_VOLUME] = b } }
 
     /**
      * 作业页渲染层（M94 实验项 → M95 默认硬件）：true = 硬件加速（M95 用户实测本机可用、滚动更顺），
      * false = 软件层（极少数 ROM 硬件层会把整个窗口画白时回退用）。只影响作业详情 WebView。
      */
-    val hwAccelWeb: Flow<Boolean> = context.dataStore.data.map { it[HW_ACCEL_WEB] ?: true }
+    val hwAccelWeb: Flow<Boolean> = context.dataStore.data.map { it[HW_ACCEL_WEB] ?: true }.distinctUntilChanged()
     suspend fun setHwAccelWeb(b: Boolean) { edit { it[HW_ACCEL_WEB] = b } }
 
     /**
@@ -468,7 +469,7 @@ class SettingsStore(private val context: Context) {
     suspend fun setOnlineDndBackfilled(b: Boolean) { edit { it[ONLINE_DND_BACKFILLED] = b } }
 
     /** 教务网页导入：上次使用的网址（预填，免每次手输）。 */
-    val jiaowuUrl: Flow<String> = context.dataStore.data.map { it[JIAOWU_URL] ?: "" }
+    val jiaowuUrl: Flow<String> = context.dataStore.data.map { it[JIAOWU_URL] ?: "" }.distinctUntilChanged()
     suspend fun setJiaowuUrl(v: String) { edit { it[JIAOWU_URL] = v.trim() } }
 
     /**
@@ -477,7 +478,7 @@ class SettingsStore(private val context: Context) {
      */
     val updateDismissed: Flow<Set<String>> = context.dataStore.data.map {
         (it[UPDATE_DISMISSED] ?: "").split(',').map(String::trim).filter(String::isNotEmpty).toSet()
-    }
+    }.distinctUntilChanged()
 
     /** 记入被关闭的版本（同一次 edit 内合并去重，最多留最近 30 个，防无限增长）。 */
     suspend fun addUpdateDismissed(versions: List<String>) {
@@ -495,7 +496,7 @@ class SettingsStore(private val context: Context) {
      * 获取测试版（开发者模式内开关）：更新检查同时查测试仓库（X.Y-test）。
      * 与 devEnabled 相互独立——关闭开发者模式不清除此项，测试推送照常。
      */
-    val betaOptIn: Flow<Boolean> = context.dataStore.data.map { it[BETA_OPT_IN] ?: false }
+    val betaOptIn: Flow<Boolean> = context.dataStore.data.map { it[BETA_OPT_IN] ?: false }.distinctUntilChanged()
     suspend fun setBetaOptIn(b: Boolean) { edit { it[BETA_OPT_IN] = b } }
 
     suspend fun getDefaultPeriods(): List<Period> = defaultPeriods.first()

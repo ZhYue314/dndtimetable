@@ -79,9 +79,25 @@ object AlarmScheduler {
                 AlarmKind.NOTICE_PRE, AlarmKind.NOTICE_CONTENT, AlarmKind.NOTICE_HIDE -> 0..NOTICE_KEY_MAX
                 else -> 0..0
             }
-            keys.forEach { key -> am.cancel(pendingIntent(context, kind, key)) }
+            keys.forEach { key ->
+                // 先 FLAG_NO_CREATE 探测：scheduleNext 每次都会被调用（46 个设置入口 + onResume），
+                // 原先固定 100 次「构造 PendingIntent + binder cancel」，绝大多数 key 根本没排过闹钟。
+                val pi = existingPendingIntent(context, kind, key) ?: return@forEach
+                am.cancel(pi)
+            }
         }
     }
+
+    /** 仅查询已存在的闹钟 PendingIntent（不存在返回 null，不创建）。 */
+    private fun existingPendingIntent(context: Context, kind: AlarmKind, key: Int): PendingIntent? = runCatching {
+        val intent = Intent(context, ScheduleReceiver::class.java).putExtra("kind", kind.requestCode)
+        PendingIntent.getBroadcast(
+            context,
+            REQUEST_BASE + kind.requestCode * 100 + key,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+    }.getOrNull()
 
     private fun pendingIntent(context: Context, kind: AlarmKind, key: Int = 0, extras: Map<String, String> = emptyMap()): PendingIntent {
         val intent = Intent(context, ScheduleReceiver::class.java).putExtra("kind", kind.requestCode)

@@ -2,7 +2,6 @@ package com.dndtimetable.di
 
 import android.content.Context
 import androidx.room.Room
-import androidx.room.RoomDatabase
 import com.dndtimetable.data.db.AppDatabase
 import com.dndtimetable.data.db.MIGRATION_3_4
 import com.dndtimetable.data.db.MIGRATION_4_5
